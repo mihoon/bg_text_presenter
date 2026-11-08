@@ -12,7 +12,7 @@
 """
 import os
 import sys
-from PySide6.QtCore import Qt, QUrl, Signal, QPoint, QPointF, QRectF
+from PySide6.QtCore import Qt, QUrl, Signal, QPoint, QPointF, QRectF, QTimer
 from PySide6.QtGui import (
     QPainter, QPixmap, QColor, QFont, QFontMetrics, QPen, QBrush,
     QPainterPath, QIcon, QImage,
@@ -369,6 +369,8 @@ class PresenterWindow(QWidget):
         self._content_subs = None          # subtitles.SubtitleTrack
         self._subtitle_text = ""
         self._content_volume = 80
+        # 소리 맞추기: 소리가 화면보다 늦게 나올 때 그만큼 화면(프레임)을 늦춰 보여 준다 (밀리초)
+        self._av_delay_ms = 0
         self._content_duration = 0
         self._bg_paused_for_content = False
         self.subtitle_size = 44
@@ -394,12 +396,41 @@ class PresenterWindow(QWidget):
     def _on_player_error(self, error, error_string=""):
         print(f"[PresenterWindow] QMediaPlayer error: {error} - {error_string}")
 
+    # ---------------- 소리 맞추기 (화면 늦추기) ----------------
+    def set_av_delay(self, ms: int):
+        self._av_delay_ms = max(0, min(3000, int(ms or 0)))
+
+    def av_delay(self) -> int:
+        return self._av_delay_ms
+
+    def _delay_limit_image(self, img):
+        """늦추는 동안 프레임을 잠시 들고 있으므로, 화면보다 훨씬 큰 프레임(4K 등)은 줄여서 들고 있는다"""
+        try:
+            g = self.geometry()
+            limit_w, limit_h = max(1280, g.width() * 3 // 2), max(720, g.height() * 3 // 2)
+        except Exception:
+            limit_w, limit_h = 2880, 1620
+        if img.width() > limit_w or img.height() > limit_h:
+            return img.scaled(limit_w, limit_h, Qt.AspectRatioMode.KeepAspectRatio,
+                              Qt.TransformationMode.FastTransformation)
+        return img
+
     def _on_video_frame(self, frame):
         img = frame.toImage()
-        if not img.isNull():
-            self._video_image = img
-            self.video_frame_updated.emit(img)
-            self.update()
+        if img.isNull():
+            return
+        if self._av_delay_ms > 0:
+            img = self._delay_limit_image(img)
+            QTimer.singleShot(self._av_delay_ms, lambda im=img: self._show_video_frame(im))
+        else:
+            self._show_video_frame(img)
+
+    def _show_video_frame(self, img):
+        if not self._video_active:
+            return
+        self._video_image = img
+        self.video_frame_updated.emit(img)
+        self.update()
 
     # ---------------- 창 상태 (프레임 없는 전체 채움 / 투명) ----------------
     def _apply_geometry(self):
@@ -692,10 +723,22 @@ class PresenterWindow(QWidget):
         if not self._content_active:
             return
         img = frame.toImage()
-        if not img.isNull():
-            self._content_image = img
-            self.content_frame_updated.emit(img)
-            self.update()
+        if img.isNull():
+            return
+        if self._av_delay_ms > 0:
+            img = self._delay_limit_image(img)
+            path = self.content_path
+            QTimer.singleShot(self._av_delay_ms, lambda im=img, p=path: self._show_content_frame(im, p))
+        else:
+            self._show_content_frame(img, self.content_path)
+
+    def _show_content_frame(self, img, path):
+        # 늦춰 보여 주는 사이에 동영상을 내렸거나 다른 동영상으로 바꿨으면 버린다
+        if not self._content_active or path != self.content_path:
+            return
+        self._content_image = img
+        self.content_frame_updated.emit(img)
+        self.update()
 
     def _on_content_position(self, position):
         self._refresh_subtitle(int(position))

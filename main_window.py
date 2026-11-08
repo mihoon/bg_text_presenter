@@ -356,6 +356,9 @@ TRANSLATIONS = {
         "subtitle_menu_off": "🚫 자막 끄기",
         "subtitle_size": "자막 크기:",
         "subtitle_size_tip": "자막 글자 크기 (1080줄 화면 기준 픽셀)",
+        "av_sync_label": "🔊 소리 맞추기: 화면",
+        "av_sync_suffix": " 초 늦추기",
+        "av_sync_tip": "동영상의 소리가 화면보다 늦게 나오면, 그만큼 화면을 늦춰서 입 모양과 소리를 맞춥니다.\n예: 소리가 0.5초 늦으면 0.50 으로 맞추세요. (0 = 늦추지 않음, 한 번 맞추면 기억합니다)",
         "subtitle_status_auto": "💬 자막: {0} (자동)",
         "subtitle_status_manual": "💬 자막: {0}",
         "subtitle_status_none": "💬 같은 이름의 자막 파일 없음",
@@ -700,6 +703,9 @@ TRANSLATIONS = {
         "subtitle_menu_off": "🚫 Subtitles Off",
         "subtitle_size": "Subtitle size:",
         "subtitle_size_tip": "Subtitle text size (pixels on a 1080-line screen)",
+        "av_sync_label": "🔊 Sound sync: delay picture by",
+        "av_sync_suffix": " s",
+        "av_sync_tip": "If the sound comes later than the picture, delay the picture by the same amount so lips and sound match.\nE.g. sound 0.5 s late → set 0.50. (0 = no delay; the value is remembered)",
         "subtitle_status_auto": "💬 Subtitles: {0} (auto)",
         "subtitle_status_manual": "💬 Subtitles: {0}",
         "subtitle_status_none": "💬 No same-name subtitle file",
@@ -2313,6 +2319,11 @@ class MainWindow(QMainWindow):
             self.lbl_subtitle_size.setText(self.t("subtitle_size"))
             self.spin_subtitle_size.setToolTip(self.t("subtitle_size_tip"))
             self._update_video_bar()
+        if hasattr(self, "spin_av_sync"):
+            self.lbl_av_sync.setText(self.t("av_sync_label"))
+            self.lbl_av_sync.setToolTip(self.t("av_sync_tip"))
+            self.spin_av_sync.setSuffix(self.t("av_sync_suffix"))
+            self.spin_av_sync.setToolTip(self.t("av_sync_tip"))
         # 음악
         if hasattr(self, "lbl_music"):
             self.lbl_music.setText(self.t("music_label"))
@@ -3129,6 +3140,23 @@ class MainWindow(QMainWindow):
         self.spin_subtitle_size.valueChanged.connect(self._on_subtitle_size_changed)
         row2.addWidget(self.spin_subtitle_size)
         outer.addLayout(row2)
+
+        # 소리 맞추기 (소리가 늦게 나올 때 화면을 그만큼 늦춘다)
+        row3 = QHBoxLayout()
+        self.lbl_av_sync = QLabel(self.t("av_sync_label"))
+        self.lbl_av_sync.setToolTip(self.t("av_sync_tip"))
+        row3.addWidget(self.lbl_av_sync)
+        from PySide6.QtWidgets import QDoubleSpinBox
+        self.spin_av_sync = QDoubleSpinBox()
+        self.spin_av_sync.setRange(0.0, 3.0)
+        self.spin_av_sync.setSingleStep(0.05)
+        self.spin_av_sync.setDecimals(2)
+        self.spin_av_sync.setSuffix(self.t("av_sync_suffix"))
+        self.spin_av_sync.setToolTip(self.t("av_sync_tip"))
+        self.spin_av_sync.valueChanged.connect(self._on_av_sync_changed)
+        row3.addWidget(self.spin_av_sync)
+        row3.addStretch(1)
+        outer.addLayout(row3)
         return bar
 
     def _build_text_files_panel(self) -> QWidget:
@@ -6730,6 +6758,11 @@ class MainWindow(QMainWindow):
         self.lbl_video_volume_value.setText(str(int(value)))
         self.settings.setValue("video/content_volume", int(value))
 
+    def _on_av_sync_changed(self, seconds: float):
+        ms = int(round(float(seconds) * 1000))
+        self.presenter.set_av_delay(ms)
+        self.settings.setValue("video/av_delay_ms", ms)
+
     def _on_subtitle_size_changed(self, value: int):
         self.presenter.set_subtitle_size(value)
         self.preview.set_subtitle_size(value)
@@ -8287,6 +8320,14 @@ class MainWindow(QMainWindow):
         self.spin_subtitle_size.blockSignals(False)
         self.presenter.set_subtitle_size(subtitle_size)
         self.preview.set_subtitle_size(subtitle_size)
+        try:
+            av_ms = int(s.value("video/av_delay_ms", 0) or 0)
+        except (TypeError, ValueError):
+            av_ms = 0
+        self.spin_av_sync.blockSignals(True)
+        self.spin_av_sync.setValue(av_ms / 1000.0)
+        self.spin_av_sync.blockSignals(False)
+        self.presenter.set_av_delay(av_ms)
         self._restore_music_settings()
 
         # --- 텍스트 파일 라이브러리 (좌측 아래) ---
