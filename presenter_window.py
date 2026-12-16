@@ -124,7 +124,8 @@ def _resolve_run_color(color_str, default_color: QColor) -> QColor:
     return default_color
 
 
-def _resolve_run_font(style: TextStyle, size_spec, scale: float, font_family: str = None) -> QFont:
+def _resolve_run_font(style: TextStyle, size_spec, scale: float, font_family: str = None,
+                      bold: bool = False, italic: bool = False, underline: bool = False) -> QFont:
     base_pt = max(4.0, float(style.size))
     if size_spec is None:
         pt = base_pt * scale
@@ -136,6 +137,12 @@ def _resolve_run_font(style: TextStyle, size_spec, scale: float, font_family: st
             pt = val * scale
     f = QFont(font_family if font_family else style.font_family)
     f.setPointSize(max(4, int(round(pt))))
+    if bold:
+        f.setBold(True)
+    if italic:
+        f.setItalic(True)
+    if underline:
+        f.setUnderline(True)
     return f
 
 
@@ -166,7 +173,7 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
         eff_align = line_align or default_halign
         runs = parse_rich_runs(clean_line)
         spans = []
-        for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family in runs:
+        for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family, is_bold, is_italic, is_under in runs:
             if not seg_text:
                 continue
             color = _resolve_run_color(color_str, style.color)
@@ -180,7 +187,10 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
                 bwidth = float(max(1, style.border_width or 3)) * 2.0
             else:
                 bwidth = default_bwidth
-            font = _resolve_run_font(style, size_spec, scale, font_family=font_family)
+            font = _resolve_run_font(
+                style, size_spec, scale, font_family=font_family,
+                bold=is_bold, italic=is_italic, underline=is_under,
+            )
             fm = QFontMetrics(font)
             spans.append((seg_text, font, fm, color, bcolor, bwidth))
         hard_lines.append((eff_align, spans))
@@ -327,26 +337,36 @@ def _draw_styled_text_overlay(painter: QPainter, rect, text: str, style: TextSty
         if spans:
             x = _line_x_for_align(rect, line_w, margin_ratio, line_align)
             baseline = float(y + ascent)
-            # 1) 테두리 먼저 (구간별 테두리 색·두께 반영)
+            # 1) 테두리 먼저 (구간별 테두리 색·두께 + 밑줄 테두리 반영)
             cx = x
             for seg_text, seg_font, seg_fm, _seg_color, seg_bcolor, seg_bwidth in spans:
                 if seg_text:
+                    seg_w = seg_fm.horizontalAdvance(seg_text)
                     if seg_bwidth > 0:
                         pen = QPen(seg_bcolor, seg_bwidth,
                                    Qt.PenStyle.SolidLine,
                                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
                         path = QPainterPath()
                         path.addText(QPointF(cx, baseline), seg_font, seg_text)
+                        if seg_font.underline():
+                            ul_h = max(2.0, float(seg_fm.lineWidth()))
+                            ul_y = baseline + max(2.0, float(seg_fm.underlinePos()), float(seg_fm.descent()) * 0.95)
+                            path.addRect(QRectF(cx, ul_y, seg_w, ul_h))
                         painter.strokePath(path, pen)
-                    cx += seg_fm.horizontalAdvance(seg_text)
-            # 2) 글자 채우기
+                    cx += seg_w
+            # 2) 글자 채우기 (및 밑줄 채우기)
             cx = x
             for seg_text, seg_font, seg_fm, seg_color, _seg_bcolor, _seg_bwidth in spans:
                 if seg_text:
+                    seg_w = seg_fm.horizontalAdvance(seg_text)
                     path = QPainterPath()
                     path.addText(QPointF(cx, baseline), seg_font, seg_text)
+                    if seg_font.underline():
+                        ul_h = max(2.0, float(seg_fm.lineWidth()))
+                        ul_y = baseline + max(2.0, float(seg_fm.underlinePos()), float(seg_fm.descent()) * 0.95)
+                        path.addRect(QRectF(cx, ul_y, seg_w, ul_h))
                     painter.fillPath(path, QBrush(seg_color))
-                    cx += seg_fm.horizontalAdvance(seg_text)
+                    cx += seg_w
         y += line_h
     painter.restore()
 

@@ -329,6 +329,46 @@ def main():
           export_styled_text_from_editor(ed7) == "여호와는 나의 목자시니",
           repr(export_styled_text_from_editor(ed7)))
 
+    print("\n8) 진하게(B) · 이탤릭(I) · 밑줄(U) 스타일")
+    ed9 = QTextEdit()
+    ed9.setPlainText("믿음 소망 사랑")
+    bar9 = InlineStyleToolbar(ed9, lang="ko", default_size=72)
+    c9 = ed9.textCursor()
+    c9.setPosition(6)
+    c9.setPosition(8, c9.MoveMode.KeepAnchor)  # "사랑"
+    ed9.setTextCursor(c9)
+    bar9.btn_bold.click()
+    bar9.btn_italic.click()
+    bar9.btn_underline.click()
+    exp9 = export_styled_text_from_editor(ed9)
+    check("편집창에 [b]/[i]/[u] 태그가 보이지 않음", ed9.toPlainText() == "믿음 소망 사랑", repr(ed9.toPlainText()))
+    check("B/I/U 내보내기 정확함", exp9 == "믿음 소망 [b][i][u]사랑[/u][/i][/b]", repr(exp9))
+    check("strip_style_tags 가 [b]/[i]/[u] 도 제거", strip_style_tags(exp9) == "믿음 소망 사랑")
+    ed10 = QTextEdit()
+    load_styled_text_into_editor(ed10, exp9)
+    check("B/I/U 불러오기 → 내보내기 왕복 일치",
+          export_styled_text_from_editor(ed10) == exp9, repr(export_styled_text_from_editor(ed10)))
+    # 송출 화면에서 밑줄이 실제로 그려지는지(밑줄 없는 텍스트보다 아래쪽 잉크가 더 내려오는지)
+    im_no_u = QImage(500, 200, QImage.Format.Format_ARGB32)
+    im_no_u.fill(QColor(0, 0, 0))
+    p_nu = QPainter(im_no_u)
+    draw_text_overlay(p_nu, QRect(0, 0, 500, 200), "사랑",
+                      TextStyle(size=60, color=QColor("#FFFFFF"), border_enabled=False))
+    p_nu.end()
+    im_u = QImage(500, 200, QImage.Format.Format_ARGB32)
+    im_u.fill(QColor(0, 0, 0))
+    p_u = QPainter(im_u)
+    draw_text_overlay(p_u, QRect(0, 0, 500, 200), "[u]사랑[/u]",
+                      TextStyle(size=60, color=QColor("#FFFFFF"), border_enabled=False))
+    p_u.end()
+    max_y_nu = max(y for y in range(200) if any(im_no_u.pixelColor(x, y).red() > 100 for x in range(0, 500, 2)))
+    max_y_u = max(y for y in range(200) if any(im_u.pixelColor(x, y).red() > 100 for x in range(0, 500, 2)))
+    check("송출 화면에 밑줄이 실제로 그려짐", max_y_u > max_y_nu, f"{max_y_nu} vs {max_y_u}")
+    bar9.btn_clear.click()
+    check("블록 선택 서식 지우기 시 B/I/U 도 초기화",
+          export_styled_text_from_editor(ed9) == "믿음 소망 사랑",
+          repr(export_styled_text_from_editor(ed9)))
+
     print()
     if FAILURES:
         print(f"실패 {len(FAILURES)}건: {FAILURES}")

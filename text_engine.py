@@ -8,7 +8,8 @@
 import re
 
 # 인라인 서식 태그: [color=#FFD700]...[/color], [size=72]...[/size], [size=130%]...[/size],
-#                  [bcolor=#000000]...[/bcolor], [bwidth=5]...[/bwidth], [font=궁서]...[/font]
+#                  [bcolor=#000000]...[/bcolor], [bwidth=5]...[/bwidth], [font=궁서]...[/font],
+#                  [b]...[/b], [i]...[/i], [u]...[/u]
 # 줄 정렬 태그: [align=left|center|right] (선택적 [/align] 포함)
 # 일반 대괄호([1절], [후렴] 등)는 건드리지 않도록 정확한 형식만 인식한다.
 _STYLE_TAG_RE = re.compile(
@@ -16,7 +17,8 @@ _STYLE_TAG_RE = re.compile(
     r"|size=\d+(?:\.\d+)?%?|/size"
     r"|bcolor=(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+)|/bcolor"
     r"|bwidth=\d+(?:\.\d+)?|/bwidth"
-    r"|font=[^\[\]]+|/font)\]",
+    r"|font=[^\[\]]+|/font"
+    r"|b|/b|i|/i|u|/u)\]",
     re.IGNORECASE,
 )
 _LINE_ALIGN_TAG_RE = re.compile(
@@ -67,13 +69,9 @@ def strip_style_tags(text: str) -> str:
 
 
 def parse_rich_runs(text: str) -> list:
-    """텍스트를 인라인 스타일 조각 리스트(색상·크기·테두리색·테두리두께·글꼴)로 파싱한다.
+    """텍스트를 인라인 스타일 조각 리스트(색상·크기·테두리색·테두리두께·글꼴·굵게·기울임·밑줄)로 파싱한다.
 
-    반환: [(segment_text, color_or_None, size_spec_or_None, bcolor_or_None, bwidth_or_None, font_or_None), ...]
-    - color_or_None / bcolor_or_None: "#FFD700" 등 색상 문자열 또는 None(기본 색)
-    - size_spec_or_None: ("pt", 72.0) 또는 ("pct", 1.3) 또는 None(기본 크기)
-    - bwidth_or_None: float (0.0~30.0) 또는 None(기본 테두리 두께)
-    - font_or_None: 글꼴 이름 문자열 또는 None(기본 글꼴)
+    반환: [(segment_text, color, size_spec, bcolor, bwidth, font, bold, italic, underline), ...]
     """
     if not text:
         return []
@@ -82,6 +80,9 @@ def parse_rich_runs(text: str) -> list:
     bcolor_stack = []
     bwidth_stack = []
     font_stack = []
+    bold_depth = 0
+    italic_depth = 0
+    underline_depth = 0
     runs = []
     pos = 0
     for m in _STYLE_TAG_RE.finditer(text):
@@ -93,6 +94,9 @@ def parse_rich_runs(text: str) -> list:
                 bcolor_stack[-1] if bcolor_stack else None,
                 bwidth_stack[-1] if bwidth_stack else None,
                 font_stack[-1] if font_stack else None,
+                bold_depth > 0,
+                italic_depth > 0,
+                underline_depth > 0,
             ))
         tag = m.group(1)
         lower = tag.lower()
@@ -140,6 +144,18 @@ def parse_rich_runs(text: str) -> list:
         elif lower == "/font":
             if font_stack:
                 font_stack.pop()
+        elif lower == "b":
+            bold_depth += 1
+        elif lower == "/b":
+            bold_depth = max(0, bold_depth - 1)
+        elif lower == "i":
+            italic_depth += 1
+        elif lower == "/i":
+            italic_depth = max(0, italic_depth - 1)
+        elif lower == "u":
+            underline_depth += 1
+        elif lower == "/u":
+            underline_depth = max(0, underline_depth - 1)
         pos = m.end()
     if pos < len(text):
         runs.append((
@@ -149,13 +165,16 @@ def parse_rich_runs(text: str) -> list:
             bcolor_stack[-1] if bcolor_stack else None,
             bwidth_stack[-1] if bwidth_stack else None,
             font_stack[-1] if font_stack else None,
+            bold_depth > 0,
+            italic_depth > 0,
+            underline_depth > 0,
         ))
     return runs
 
 
 def parse_styled_runs(text: str) -> list:
     """텍스트를 인라인 스타일 조각 리스트(색상·크기)로 파싱한다 (하위 호환용)."""
-    return [(t, c, s) for (t, c, s, _bc, _bw, _ff) in parse_rich_runs(text)]
+    return [(t, c, s) for (t, c, s, _bc, _bw, _ff, _b, _i, _u) in parse_rich_runs(text)]
 
 
 def split_paragraphs(text: str) -> list:

@@ -385,6 +385,9 @@ TRANSLATIONS = {
         "inline_bno_border_tip": "선택한 글자만 테두리를 없앱니다 (전체 테두리 설정은 유지)",
         "inline_font_label": "글꼴:",
         "inline_font_tip": "드래그로 선택한 글자의 글꼴만 따로 바꿉니다",
+        "inline_bold_tip": "선택한 글자를 진하게(굵게)",
+        "inline_italic_tip": "선택한 글자를 이탤릭(기울임)",
+        "inline_underline_tip": "선택한 글자에 밑줄",
         "inline_align_left_tip": "커서가 있는 줄(또는 선택한 줄)을 왼쪽 정렬",
         "inline_align_center_tip": "커서가 있는 줄(또는 선택한 줄)을 가운데 정렬",
         "inline_align_right_tip": "커서가 있는 줄(또는 선택한 줄)을 오른쪽 정렬",
@@ -784,6 +787,9 @@ TRANSLATIONS = {
         "inline_bno_border_tip": "Remove outline on the selected text only (keeps global outline)",
         "inline_font_label": "Font:",
         "inline_font_tip": "Change font family of the selected text only",
+        "inline_bold_tip": "Bold selected text",
+        "inline_italic_tip": "Italicize selected text",
+        "inline_underline_tip": "Underline selected text",
         "inline_align_left_tip": "Align current/selected line(s) left",
         "inline_align_center_tip": "Align current/selected line(s) center",
         "inline_align_right_tip": "Align current/selected line(s) right",
@@ -1507,6 +1513,9 @@ PROP_LINE_ALIGN = int(QTextFormat.Property.UserProperty) + 3
 PROP_INLINE_BCOLOR = int(QTextFormat.Property.UserProperty) + 4
 PROP_INLINE_BWIDTH = int(QTextFormat.Property.UserProperty) + 5
 PROP_INLINE_FONT = int(QTextFormat.Property.UserProperty) + 6
+PROP_INLINE_BOLD = int(QTextFormat.Property.UserProperty) + 7
+PROP_INLINE_ITALIC = int(QTextFormat.Property.UserProperty) + 8
+PROP_INLINE_UNDERLINE = int(QTextFormat.Property.UserProperty) + 9
 _EDITOR_DEFAULT_FG = QColor("#f5f5f5")
 
 
@@ -1576,7 +1585,7 @@ def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
             cursor.setBlockFormat(bfmt)
 
             runs = parse_rich_runs(clean_line)
-            for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family in runs:
+            for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family, is_bold, is_italic, is_under in runs:
                 fmt = QTextCharFormat()
                 if color_str:
                     c = QColor(color_str)
@@ -1609,6 +1618,12 @@ def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
                 fmt.setProperty(PROP_INLINE_FONT, ff_clean)
                 if ff_clean:
                     fmt.setFontFamilies([ff_clean])
+                fmt.setProperty(PROP_INLINE_BOLD, "1" if is_bold else "")
+                fmt.setFontWeight(QFont.Weight.Bold if is_bold else QFont.Weight.Normal)
+                fmt.setProperty(PROP_INLINE_ITALIC, "1" if is_italic else "")
+                fmt.setFontItalic(bool(is_italic))
+                fmt.setProperty(PROP_INLINE_UNDERLINE, "1" if is_under else "")
+                fmt.setFontUnderline(bool(is_under))
                 cursor.insertText(seg_text, fmt)
         cursor.movePosition(cursor.MoveOperation.Start)
         editor.setTextCursor(cursor)
@@ -1626,7 +1641,7 @@ def export_styled_text_from_editor(editor: QTextEdit) -> str:
     block = doc.begin()
     while block.isValid():
         # 같은 줄의 인접 fragment 중 서식이 같은 것끼리 합친다
-        merged = []  # [(text, color_str, size_str, bcolor_str, bwidth_str, font_str)]
+        merged = []  # [(text, color, size, bcolor, bwidth, font, bold, italic, under)]
         it = block.begin()
         while not it.atEnd():
             frag = it.fragment()
@@ -1638,17 +1653,26 @@ def export_styled_text_from_editor(editor: QTextEdit) -> str:
                 bcol = str(fmt.property(PROP_INLINE_BCOLOR) or "").strip()
                 bw = str(fmt.property(PROP_INLINE_BWIDTH) or "").strip()
                 ff = str(fmt.property(PROP_INLINE_FONT) or "").strip()
-                key = (col, sz, bcol, bw, ff)
+                bld = str(fmt.property(PROP_INLINE_BOLD) or "").strip()
+                itl = str(fmt.property(PROP_INLINE_ITALIC) or "").strip()
+                und = str(fmt.property(PROP_INLINE_UNDERLINE) or "").strip()
+                key = (col, sz, bcol, bw, ff, bld, itl, und)
                 if merged and merged[-1][1:] == key:
                     merged[-1] = (merged[-1][0] + txt, *key)
                 else:
                     merged.append((txt, *key))
             it += 1
         out = []
-        for txt, col, sz, bcol, bw, ff in merged:
+        for txt, col, sz, bcol, bw, ff, bld, itl, und in merged:
             if not txt:
                 continue
             piece = txt
+            if und:
+                piece = f"[u]{piece}[/u]"
+            if itl:
+                piece = f"[i]{piece}[/i]"
+            if bld:
+                piece = f"[b]{piece}[/b]"
             if ff:
                 piece = f"[font={ff}]{piece}[/font]"
             if bw:
@@ -1826,6 +1850,32 @@ def _apply_editor_inline_font(editor: QTextEdit, font_family: str, refocus_edito
         editor.setFocus()
 
 
+def _apply_editor_inline_flag(editor: QTextEdit, kind: str, enabled: bool):
+    """선택한 글자(선택이 없으면 앞으로 입력할 글자)에 굵게/기울임/밑줄을 적용한다."""
+    enabled = bool(enabled)
+    fmt = QTextCharFormat()
+    if kind == "bold":
+        fmt.setFontWeight(QFont.Weight.Bold if enabled else QFont.Weight.Normal)
+        fmt.setProperty(PROP_INLINE_BOLD, "1" if enabled else "")
+    elif kind == "italic":
+        fmt.setFontItalic(enabled)
+        fmt.setProperty(PROP_INLINE_ITALIC, "1" if enabled else "")
+    elif kind == "underline":
+        fmt.setFontUnderline(enabled)
+        fmt.setProperty(PROP_INLINE_UNDERLINE, "1" if enabled else "")
+    else:
+        return
+    cursor = editor.textCursor()
+    if cursor.hasSelection():
+        cursor.beginEditBlock()
+        cursor.mergeCharFormat(fmt)
+        cursor.endEditBlock()
+        editor.setTextCursor(cursor)
+    else:
+        editor.mergeCurrentCharFormat(fmt)
+    editor.setFocus()
+
+
 def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center"):
     """선택 영역(블록을 씌운 부분)이 있으면 그 부분만, 선택이 없으면 슬라이드 전체의 서식을 초기화한다 (Ctrl+Z 지원)."""
     ed_pt = editor.font().pointSize()
@@ -1834,11 +1884,17 @@ def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center")
     fmt.setForeground(_EDITOR_DEFAULT_FG)
     fmt.setFontPointSize(ed_base)
     fmt.setFontFamilies([editor.font().family()])
+    fmt.setFontWeight(QFont.Weight.Normal)
+    fmt.setFontItalic(False)
+    fmt.setFontUnderline(False)
     fmt.setProperty(PROP_INLINE_COLOR, "")
     fmt.setProperty(PROP_INLINE_SIZE, "")
     fmt.setProperty(PROP_INLINE_BCOLOR, "")
     fmt.setProperty(PROP_INLINE_BWIDTH, "")
     fmt.setProperty(PROP_INLINE_FONT, "")
+    fmt.setProperty(PROP_INLINE_BOLD, "")
+    fmt.setProperty(PROP_INLINE_ITALIC, "")
+    fmt.setProperty(PROP_INLINE_UNDERLINE, "")
     fmt.setTextOutline(QPen(Qt.PenStyle.NoPen))
 
     bfmt = QTextBlockFormat()
@@ -2010,6 +2066,39 @@ class InlineStyleToolbar(QWidget):
         self.spin_size.valueChanged.connect(self._on_spin_size_changed)
         row.addWidget(self.spin_size)
 
+        row.addSpacing(6)
+        biu_style = (
+            "QPushButton { background-color: #3e3e42; color: #f0f0f0; font-size: 13px; padding: 2px 6px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #505056; }"
+            "QPushButton:checked { background-color: #007acc; color: white; }"
+        )
+        self.btn_bold = QPushButton("B")
+        self.btn_bold.setCheckable(True)
+        self.btn_bold.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_bold.setFixedSize(28, 26)
+        self.btn_bold.setToolTip(t["inline_bold_tip"])
+        self.btn_bold.setStyleSheet(biu_style + "QPushButton { font-weight: bold; }")
+        self.btn_bold.clicked.connect(lambda checked=False: self.apply_bold(checked))
+        row.addWidget(self.btn_bold)
+
+        self.btn_italic = QPushButton("I")
+        self.btn_italic.setCheckable(True)
+        self.btn_italic.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_italic.setFixedSize(28, 26)
+        self.btn_italic.setToolTip(t["inline_italic_tip"])
+        self.btn_italic.setStyleSheet(biu_style + "QPushButton { font-style: italic; font-family: Georgia, serif; }")
+        self.btn_italic.clicked.connect(lambda checked=False: self.apply_italic(checked))
+        row.addWidget(self.btn_italic)
+
+        self.btn_underline = QPushButton("U")
+        self.btn_underline.setCheckable(True)
+        self.btn_underline.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_underline.setFixedSize(28, 26)
+        self.btn_underline.setToolTip(t["inline_underline_tip"])
+        self.btn_underline.setStyleSheet(biu_style + "QPushButton { text-decoration: underline; }")
+        self.btn_underline.clicked.connect(lambda checked=False: self.apply_underline(checked))
+        row.addWidget(self.btn_underline)
+
         row.addSpacing(8)
         self._align_btns = {}
         align_btn_style = (
@@ -2151,6 +2240,9 @@ class InlineStyleToolbar(QWidget):
         self.btn_bno_border.setToolTip(t["inline_bno_border_tip"])
         self.lbl_font.setText(t["inline_font_label"])
         self.combo_inline_font.setToolTip(t["inline_font_tip"])
+        self.btn_bold.setToolTip(t["inline_bold_tip"])
+        self.btn_italic.setToolTip(t["inline_italic_tip"])
+        self.btn_underline.setToolTip(t["inline_underline_tip"])
 
     def _sync_spins_from_cursor(self):
         """현재 선택한 글자의 크기·테두리 두께·글꼴을 입력칸에 표시한다 (신호 재발생 방지)."""
@@ -2183,6 +2275,14 @@ class InlineStyleToolbar(QWidget):
             self.combo_inline_font.blockSignals(True)
             self.combo_inline_font.set_family(ff_str)
             self.combo_inline_font.blockSignals(False)
+        for btn, prop in (
+            (self.btn_bold, PROP_INLINE_BOLD),
+            (self.btn_italic, PROP_INLINE_ITALIC),
+            (self.btn_underline, PROP_INLINE_UNDERLINE),
+        ):
+            btn.blockSignals(True)
+            btn.setChecked(bool(str(fmt.property(prop) or "").strip()))
+            btn.blockSignals(False)
 
     def _on_inline_font_changed(self, font: QFont):
         family = font.family().strip() if font is not None else ""
@@ -2191,6 +2291,15 @@ class InlineStyleToolbar(QWidget):
 
     def apply_font(self, font_family: str):
         _apply_editor_inline_font(self._editor, font_family)
+
+    def apply_bold(self, enabled: bool):
+        _apply_editor_inline_flag(self._editor, "bold", enabled)
+
+    def apply_italic(self, enabled: bool):
+        _apply_editor_inline_flag(self._editor, "italic", enabled)
+
+    def apply_underline(self, enabled: bool):
+        _apply_editor_inline_flag(self._editor, "underline", enabled)
 
     def _on_spin_size_changed(self, value: int):
         _apply_editor_inline_size(
@@ -2544,7 +2653,7 @@ class ParagraphCardDelegate(QStyledItemDelegate):
             # 토큰화 (공백 vs 비공백 단어)
             tokens = []
             cur_word = []
-            for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family in runs:
+            for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family, is_bold, is_italic, is_under in runs:
                 if not seg_text:
                     continue
                 c = QColor(color_str) if color_str else default_color
@@ -2555,6 +2664,12 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                 f = QFont(base_font)
                 if font_family:
                     f.setFamily(font_family)
+                if is_bold:
+                    f.setBold(True)
+                if is_italic:
+                    f.setItalic(True)
+                if is_under:
+                    f.setUnderline(True)
                 if size_spec is not None:
                     kind, val = size_spec
                     ratio = val if kind == "pct" else (val / pr_base)
@@ -2658,6 +2773,9 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                         stroke_w = max(1.0, min(8.0, sbw * 0.5))
                         path = QPainterPath()
                         path.addText(QPointF(cx, baseline), sf, st)
+                        if sf.underline():
+                            ul_y = baseline + max(1.0, float(sfm.underlinePos()))
+                            path.addRect(QRectF(cx, ul_y, sfm.horizontalAdvance(st), max(1.0, float(sfm.lineWidth()))))
                         painter.strokePath(path, QPen(outline_col, stroke_w,
                                                       Qt.PenStyle.SolidLine,
                                                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
