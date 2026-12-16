@@ -258,6 +258,11 @@ def main():
     bp.end()
     check("송출 화면에 선택 구간 빨강 테두리(#D32F2F) 픽셀이 그려짐",
           has_color_near(bimg, QColor("#D32F2F"), tol=45))
+    # 테두리 없음 버튼 검증
+    bar5.btn_bno_border.click()
+    exp_noborder = export_styled_text_from_editor(ed5)
+    check("테두리 없음 버튼 클릭 시 [bwidth=0] 적용",
+          exp_noborder == "주의 [bwidth=0]말씀[/bwidth]은 내 발에 등", repr(exp_noborder))
     _clear_editor_inline_tags(ed5)
     check("서식 지우기 시 개별 테두리도 함께 제거",
           export_styled_text_from_editor(ed5) == "주의 말씀은 내 발에 등",

@@ -362,6 +362,8 @@ TRANSLATIONS = {
         "inline_bpreset_tip": "선택한 글자에 {0} 테두리 색상을 적용합니다",
         "inline_bwidth_label": "두께:",
         "inline_bwidth_tip": "드래그로 선택한 글자의 테두리 두께(0 = 테두리 없음)를 따로 바꿉니다",
+        "inline_bno_border_btn": "🚫 테두리 없음",
+        "inline_bno_border_tip": "선택한 글자만 테두리를 없앱니다 (전체 테두리 설정은 유지)",
         "inline_align_left_tip": "커서가 있는 줄(또는 선택한 줄)을 왼쪽 정렬",
         "inline_align_center_tip": "커서가 있는 줄(또는 선택한 줄)을 가운데 정렬",
         "inline_align_right_tip": "커서가 있는 줄(또는 선택한 줄)을 오른쪽 정렬",
@@ -739,6 +741,8 @@ TRANSLATIONS = {
         "inline_bpreset_tip": "Apply {0} outline color to the selected text",
         "inline_bwidth_label": "Width:",
         "inline_bwidth_tip": "Change outline width of the selected text only (0 = no outline)",
+        "inline_bno_border_btn": "🚫 No outline",
+        "inline_bno_border_tip": "Remove outline on the selected text only (keeps global outline)",
         "inline_align_left_tip": "Align current/selected line(s) left",
         "inline_align_center_tip": "Align current/selected line(s) center",
         "inline_align_right_tip": "Align current/selected line(s) right",
@@ -1478,7 +1482,7 @@ def _editor_outline_pen(bcolor_str: str, bwidth_str: str) -> QPen:
     c = QColor(bcolor_str) if bcolor_str else QColor("#000000")
     if not c.isValid():
         c = QColor("#000000")
-    visual_w = max(0.6, min(2.0, (bw if bw is not None else 3.0) * 0.25))
+    visual_w = max(0.6, min(4.0, (bw if bw is not None else 3.0) * 0.25))
     return QPen(c, visual_w)
 
 
@@ -1718,14 +1722,16 @@ def _apply_editor_inline_bcolor(editor: QTextEdit, hex_color: str):
     editor.setFocus()
 
 
-def _apply_editor_inline_bwidth(editor: QTextEdit, width_px: int):
+def _apply_editor_inline_bwidth(editor: QTextEdit, width_px: int, clear_color_if_zero: bool = False):
     """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 테두리 두께를 변경한다 (0 = 테두리 없음)."""
     bw_val = max(0, min(30, int(width_px)))
     bw_str = str(bw_val)
     cursor = editor.textCursor()
-    cur_bc = str(cursor.charFormat().property(PROP_INLINE_BCOLOR) or "").strip()
+    cur_bc = "" if (bw_val == 0 and clear_color_if_zero) else str(cursor.charFormat().property(PROP_INLINE_BCOLOR) or "").strip()
     fmt = QTextCharFormat()
     fmt.setProperty(PROP_INLINE_BWIDTH, bw_str)
+    if bw_val == 0 and clear_color_if_zero:
+        fmt.setProperty(PROP_INLINE_BCOLOR, "")
     fmt.setTextOutline(_editor_outline_pen(cur_bc, bw_str))
     if cursor.hasSelection():
         cursor.beginEditBlock()
@@ -1948,7 +1954,7 @@ class InlineStyleToolbar(QWidget):
         self.spin_bwidth = QSpinBox()
         self.spin_bwidth.setRange(0, 30)
         self.spin_bwidth.setValue(4)
-        self.spin_bwidth.setMinimumWidth(84)
+        self.spin_bwidth.setMinimumWidth(94)
         self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
         row2.addWidget(self.spin_bwidth)
 
@@ -1957,6 +1963,13 @@ class InlineStyleToolbar(QWidget):
         self.btn_bwidth_apply.setStyleSheet(btn_style)
         self.btn_bwidth_apply.clicked.connect(lambda _=False: self.apply_bwidth())
         row2.addWidget(self.btn_bwidth_apply)
+
+        row2.addSpacing(6)
+        self.btn_bno_border = QPushButton(t["inline_bno_border_btn"])
+        self.btn_bno_border.setToolTip(t["inline_bno_border_tip"])
+        self.btn_bno_border.setStyleSheet(btn_style)
+        self.btn_bno_border.clicked.connect(lambda _=False: self.apply_no_border())
+        row2.addWidget(self.btn_bno_border)
 
         row2.addStretch(1)
         outer.addLayout(row2)
@@ -2003,6 +2016,8 @@ class InlineStyleToolbar(QWidget):
         self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
         self.btn_bwidth_apply.setText(t["inline_size_apply"])
         self.btn_bwidth_apply.setToolTip(t["inline_bwidth_tip"])
+        self.btn_bno_border.setText(t["inline_bno_border_btn"])
+        self.btn_bno_border.setToolTip(t["inline_bno_border_tip"])
 
     def _pick_color(self):
         c = QColorDialog.getColor(self._last_color, self, self.btn_color.text())
@@ -2020,15 +2035,26 @@ class InlineStyleToolbar(QWidget):
         _apply_editor_inline_color(self._editor, hex_color)
 
     def apply_size(self, pt: int = None):
-        size_val = self.spin_size.value() if (pt is None or isinstance(pt, bool)) else int(pt)
+        if pt is None or isinstance(pt, bool):
+            self.spin_size.interpretText()
+            size_val = self.spin_size.value()
+        else:
+            size_val = int(pt)
         _apply_editor_inline_size(self._editor, size_val, presenter_base_pt=self._presenter_base_pt())
 
     def apply_bcolor(self, hex_color: str):
         _apply_editor_inline_bcolor(self._editor, hex_color)
 
     def apply_bwidth(self, width_px: int = None):
-        bw_val = self.spin_bwidth.value() if (width_px is None or isinstance(width_px, bool)) else int(width_px)
+        if width_px is None or isinstance(width_px, bool):
+            self.spin_bwidth.interpretText()
+            bw_val = self.spin_bwidth.value()
+        else:
+            bw_val = int(width_px)
         _apply_editor_inline_bwidth(self._editor, bw_val)
+
+    def apply_no_border(self):
+        _apply_editor_inline_bwidth(self._editor, 0, clear_color_if_zero=True)
 
     def apply_line_align(self, align: str):
         _apply_editor_line_align(self._editor, align)
@@ -2441,9 +2467,9 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                 baseline = y + asc
                 cx = x
                 for st, sf, sfm, sc, sbc, sbw in spans:
-                    if sbw > 0 and (sbc is not None or sbw > 0):
+                    if sbw > 0:
                         outline_col = sbc if sbc is not None else QColor("#000000")
-                        stroke_w = max(1.0, min(3.5, sbw * 0.45))
+                        stroke_w = max(1.0, min(8.0, sbw * 0.5))
                         path = QPainterPath()
                         path.addText(QPointF(cx, baseline), sf, st)
                         painter.strokePath(path, QPen(outline_col, stroke_w,
@@ -4965,7 +4991,7 @@ class MainWindow(QMainWindow):
         self.spin_bwidth = QSpinBox()
         self.spin_bwidth.setRange(0, 30)
         self.spin_bwidth.setValue(4)
-        self.spin_bwidth.setMinimumWidth(84)
+        self.spin_bwidth.setMinimumWidth(94)
         self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
         row2.addWidget(self.spin_bwidth)
 
@@ -4974,6 +5000,13 @@ class MainWindow(QMainWindow):
         self.btn_bwidth_apply.setStyleSheet(btn_style)
         self.btn_bwidth_apply.clicked.connect(lambda _=False: self.apply_bwidth())
         row2.addWidget(self.btn_bwidth_apply)
+
+        row2.addSpacing(6)
+        self.btn_bno_border = QPushButton(t["inline_bno_border_btn"])
+        self.btn_bno_border.setToolTip(t["inline_bno_border_tip"])
+        self.btn_bno_border.setStyleSheet(btn_style)
+        self.btn_bno_border.clicked.connect(lambda _=False: self.apply_no_border())
+        row2.addWidget(self.btn_bno_border)
 
         row2.addStretch(1)
         outer.addLayout(row2)
