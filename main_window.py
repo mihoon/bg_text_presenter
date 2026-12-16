@@ -1773,7 +1773,7 @@ class InlineStyleToolbar(QWidget):
         self.spin_size = QSpinBox()
         self.spin_size.setRange(8, 400)
         self.spin_size.setValue(max(8, min(400, int(default_size))))
-        self.spin_size.setFixedWidth(64)
+        self.spin_size.setMinimumWidth(94)
         self.spin_size.setToolTip(t["inline_size_tip"])
         row.addWidget(self.spin_size)
 
