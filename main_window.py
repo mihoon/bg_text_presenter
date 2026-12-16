@@ -38,7 +38,7 @@ from thumbnail_utils import (
     load_display_pixmap, forget_thumbnails, runtime_info,
 )
 from text_engine import (
-    load_text_file, join_paragraphs, split_paragraphs, strip_style_tags, parse_styled_runs, split_line_align,
+    load_text_file, join_paragraphs, split_paragraphs, strip_style_tags, parse_rich_runs, split_line_align,
 )
 from music_player import MusicController, MUSIC_EXTS
 import image_notes
@@ -355,7 +355,13 @@ TRANSLATIONS = {
         "inline_size_apply": "적용",
         "inline_size_tip": "드래그로 선택한 글자만 이 크기(pt)로 바꿉니다",
         "inline_clear_btn": "✕ 서식 지우기",
-        "inline_clear_tip": "선택한 글자(선택 없으면 전체)의 부분 색상·크기·줄 정렬을 원래대로 되돌립니다",
+        "inline_clear_tip": "선택한 글자(선택 없으면 전체)의 부분 색상·크기·테두리·줄 정렬을 원래대로 되돌립니다",
+        "inline_border_label": "부분 테두리:",
+        "inline_bcolor_btn": "테두리 색…",
+        "inline_bcolor_tip": "드래그로 선택한 글자의 테두리 색만 따로 바꿉니다",
+        "inline_bpreset_tip": "선택한 글자에 {0} 테두리 색상을 적용합니다",
+        "inline_bwidth_label": "두께:",
+        "inline_bwidth_tip": "드래그로 선택한 글자의 테두리 두께(0 = 테두리 없음)를 따로 바꿉니다",
         "inline_align_left_tip": "커서가 있는 줄(또는 선택한 줄)을 왼쪽 정렬",
         "inline_align_center_tip": "커서가 있는 줄(또는 선택한 줄)을 가운데 정렬",
         "inline_align_right_tip": "커서가 있는 줄(또는 선택한 줄)을 오른쪽 정렬",
@@ -726,7 +732,13 @@ TRANSLATIONS = {
         "inline_size_apply": "Apply",
         "inline_size_tip": "Change font size (pt) of the selected text only",
         "inline_clear_btn": "✕ Clear style",
-        "inline_clear_tip": "Reset inline color/size/alignment on selection (or all text if nothing is selected)",
+        "inline_clear_tip": "Reset inline color/size/outline/alignment on selection (or all text if nothing is selected)",
+        "inline_border_label": "Outline:",
+        "inline_bcolor_btn": "Outline…",
+        "inline_bcolor_tip": "Change outline color of the selected text only",
+        "inline_bpreset_tip": "Apply {0} outline color to the selected text",
+        "inline_bwidth_label": "Width:",
+        "inline_bwidth_tip": "Change outline width of the selected text only (0 = no outline)",
         "inline_align_left_tip": "Align current/selected line(s) left",
         "inline_align_center_tip": "Align current/selected line(s) center",
         "inline_align_right_tip": "Align current/selected line(s) right",
@@ -1446,7 +1458,28 @@ class PreviewWidget(QWidget):
 PROP_INLINE_COLOR = int(QTextFormat.Property.UserProperty) + 1
 PROP_INLINE_SIZE = int(QTextFormat.Property.UserProperty) + 2
 PROP_LINE_ALIGN = int(QTextFormat.Property.UserProperty) + 3
+PROP_INLINE_BCOLOR = int(QTextFormat.Property.UserProperty) + 4
+PROP_INLINE_BWIDTH = int(QTextFormat.Property.UserProperty) + 5
 _EDITOR_DEFAULT_FG = QColor("#f5f5f5")
+
+
+def _editor_outline_pen(bcolor_str: str, bwidth_str: str) -> QPen:
+    """편집창 위지윅 표시용 글자 외곽선 펜을 만든다."""
+    bw = None
+    if bwidth_str:
+        try:
+            bw = float(bwidth_str)
+        except ValueError:
+            bw = None
+    if bw is not None and bw <= 0:
+        return QPen(Qt.PenStyle.NoPen)
+    if not bcolor_str and bw is None:
+        return QPen(Qt.PenStyle.NoPen)
+    c = QColor(bcolor_str) if bcolor_str else QColor("#000000")
+    if not c.isValid():
+        c = QColor("#000000")
+    visual_w = max(0.6, min(2.0, (bw if bw is not None else 3.0) * 0.25))
+    return QPen(c, visual_w)
 
 
 def _qt_align_for(align: str):
@@ -1495,8 +1528,8 @@ def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
             bfmt.setAlignment(_qt_align_for(line_align or default_halign))
             cursor.setBlockFormat(bfmt)
 
-            runs = parse_styled_runs(clean_line)
-            for seg_text, color_str, size_spec in runs:
+            runs = parse_rich_runs(clean_line)
+            for seg_text, color_str, size_spec, bcolor_str, bwidth_val in runs:
                 fmt = QTextCharFormat()
                 if color_str:
                     c = QColor(color_str)
@@ -1518,6 +1551,12 @@ def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
                 else:
                     fmt.setProperty(PROP_INLINE_SIZE, "")
                     fmt.setFontPointSize(float(editor_base_pt))
+
+                bc_clean = bcolor_str if (bcolor_str and QColor(bcolor_str).isValid()) else ""
+                bw_clean = str(int(round(bwidth_val))) if bwidth_val is not None else ""
+                fmt.setProperty(PROP_INLINE_BCOLOR, bc_clean)
+                fmt.setProperty(PROP_INLINE_BWIDTH, bw_clean)
+                fmt.setTextOutline(_editor_outline_pen(bc_clean, bw_clean))
                 cursor.insertText(seg_text, fmt)
         cursor.movePosition(cursor.MoveOperation.Start)
         editor.setTextCursor(cursor)
@@ -1535,7 +1574,7 @@ def export_styled_text_from_editor(editor: QTextEdit) -> str:
     block = doc.begin()
     while block.isValid():
         # 같은 줄의 인접 fragment 중 서식이 같은 것끼리 합친다
-        merged = []  # [(text, color_str, size_str)]
+        merged = []  # [(text, color_str, size_str, bcolor_str, bwidth_str)]
         it = block.begin()
         while not it.atEnd():
             frag = it.fragment()
@@ -1544,16 +1583,23 @@ def export_styled_text_from_editor(editor: QTextEdit) -> str:
                 fmt = frag.charFormat()
                 col = str(fmt.property(PROP_INLINE_COLOR) or "").strip()
                 sz = str(fmt.property(PROP_INLINE_SIZE) or "").strip()
-                if merged and merged[-1][1] == col and merged[-1][2] == sz:
-                    merged[-1] = (merged[-1][0] + txt, col, sz)
+                bcol = str(fmt.property(PROP_INLINE_BCOLOR) or "").strip()
+                bw = str(fmt.property(PROP_INLINE_BWIDTH) or "").strip()
+                key = (col, sz, bcol, bw)
+                if merged and merged[-1][1:] == key:
+                    merged[-1] = (merged[-1][0] + txt, *key)
                 else:
-                    merged.append((txt, col, sz))
+                    merged.append((txt, *key))
             it += 1
         out = []
-        for txt, col, sz in merged:
+        for txt, col, sz, bcol, bw in merged:
             if not txt:
                 continue
             piece = txt
+            if bw:
+                piece = f"[bwidth={bw}]{piece}[/bwidth]"
+            if bcol:
+                piece = f"[bcolor={bcol}]{piece}[/bcolor]"
             if sz:
                 piece = f"[size={sz}]{piece}[/size]"
             if col:
@@ -1652,8 +1698,47 @@ def _apply_editor_line_align(editor: QTextEdit, align: str):
     editor.setFocus()
 
 
+def _apply_editor_inline_bcolor(editor: QTextEdit, hex_color: str):
+    """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 테두리 색상을 변경한다."""
+    c = QColor(hex_color)
+    if not c.isValid():
+        return
+    cursor = editor.textCursor()
+    cur_bw = str(cursor.charFormat().property(PROP_INLINE_BWIDTH) or "").strip()
+    fmt = QTextCharFormat()
+    fmt.setProperty(PROP_INLINE_BCOLOR, hex_color)
+    fmt.setTextOutline(_editor_outline_pen(hex_color, cur_bw))
+    if cursor.hasSelection():
+        cursor.beginEditBlock()
+        cursor.mergeCharFormat(fmt)
+        cursor.endEditBlock()
+        editor.setTextCursor(cursor)
+    else:
+        editor.mergeCurrentCharFormat(fmt)
+    editor.setFocus()
+
+
+def _apply_editor_inline_bwidth(editor: QTextEdit, width_px: int):
+    """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 테두리 두께를 변경한다 (0 = 테두리 없음)."""
+    bw_val = max(0, min(30, int(width_px)))
+    bw_str = str(bw_val)
+    cursor = editor.textCursor()
+    cur_bc = str(cursor.charFormat().property(PROP_INLINE_BCOLOR) or "").strip()
+    fmt = QTextCharFormat()
+    fmt.setProperty(PROP_INLINE_BWIDTH, bw_str)
+    fmt.setTextOutline(_editor_outline_pen(cur_bc, bw_str))
+    if cursor.hasSelection():
+        cursor.beginEditBlock()
+        cursor.mergeCharFormat(fmt)
+        cursor.endEditBlock()
+        editor.setTextCursor(cursor)
+    else:
+        editor.mergeCurrentCharFormat(fmt)
+    editor.setFocus()
+
+
 def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center"):
-    """선택 영역(선택이 없으면 전체)의 부분 색상·크기·줄 정렬을 기본 서식으로 되돌린다 (Ctrl+Z 지원)."""
+    """선택 영역(선택이 없으면 전체)의 부분 색상·크기·테두리·줄 정렬을 기본 서식으로 되돌린다 (Ctrl+Z 지원)."""
     ed_pt = editor.font().pointSize()
     ed_base = float(ed_pt if ed_pt > 0 else 16)
     fmt = QTextCharFormat()
@@ -1661,6 +1746,9 @@ def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center")
     fmt.setFontPointSize(ed_base)
     fmt.setProperty(PROP_INLINE_COLOR, "")
     fmt.setProperty(PROP_INLINE_SIZE, "")
+    fmt.setProperty(PROP_INLINE_BCOLOR, "")
+    fmt.setProperty(PROP_INLINE_BWIDTH, "")
+    fmt.setTextOutline(QPen(Qt.PenStyle.NoPen))
 
     bfmt = QTextBlockFormat()
     bfmt.setAlignment(_qt_align_for(default_halign))
@@ -1721,17 +1809,28 @@ class InlineStyleToolbar(QWidget):
         ("#69F0AE", "연두"),
         ("#FFFFFF", "흰색"),
     )
+    PRESET_BORDER_COLORS = (
+        ("#000000", "검정"),
+        ("#FFFFFF", "흰색"),
+        ("#D32F2F", "빨강"),
+        ("#1976D2", "파랑"),
+    )
 
     def __init__(self, editor: QTextEdit, lang: str = "ko", default_size: int = 72,
                  base_size_getter=None, default_halign_getter=None, parent=None):
         super().__init__(parent)
         self._editor = editor
         self._last_color = QColor("#FFD700")
+        self._last_bcolor = QColor("#000000")
         self._base_size_getter = base_size_getter
         self._default_halign_getter = default_halign_getter
         t = TRANSLATIONS.get(lang, TRANSLATIONS["ko"])
 
-        row = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+
+        row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(5)
 
@@ -1810,6 +1909,57 @@ class InlineStyleToolbar(QWidget):
         row.addWidget(self.btn_clear)
 
         row.addStretch(1)
+        outer.addLayout(row)
+
+        # 2번째 줄: 선택 글자 테두리 색·두께
+        row2 = QHBoxLayout()
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(5)
+
+        self.lbl_border = QLabel(t["inline_border_label"])
+        self.lbl_border.setStyleSheet("color: #bbbbbb; font-size: 12px;")
+        row2.addWidget(self.lbl_border)
+
+        self._bpreset_btns = []
+        for hex_code, name in self.PRESET_BORDER_COLORS:
+            bbtn = QPushButton("")
+            bbtn.setFixedSize(20, 20)
+            bbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            bbtn.setToolTip(t["inline_bpreset_tip"].format(f"{name} ({hex_code})"))
+            bbtn.setStyleSheet(
+                f"QPushButton {{ background-color: {hex_code}; border: 1px solid #888; border-radius: 4px; }}"
+                f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
+            )
+            bbtn.clicked.connect(lambda _=False, c=hex_code: self.apply_bcolor(c))
+            row2.addWidget(bbtn)
+            self._bpreset_btns.append((bbtn, hex_code, name))
+
+        self.btn_bcolor = QPushButton(t["inline_bcolor_btn"])
+        self.btn_bcolor.setToolTip(t["inline_bcolor_tip"])
+        self.btn_bcolor.setStyleSheet(btn_style)
+        self.btn_bcolor.clicked.connect(self._pick_bcolor)
+        row2.addWidget(self.btn_bcolor)
+
+        row2.addSpacing(8)
+        self.lbl_bwidth = QLabel(t["inline_bwidth_label"])
+        self.lbl_bwidth.setStyleSheet("color: #bbbbbb; font-size: 12px;")
+        row2.addWidget(self.lbl_bwidth)
+
+        self.spin_bwidth = QSpinBox()
+        self.spin_bwidth.setRange(0, 30)
+        self.spin_bwidth.setValue(4)
+        self.spin_bwidth.setMinimumWidth(84)
+        self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
+        row2.addWidget(self.spin_bwidth)
+
+        self.btn_bwidth_apply = QPushButton(t["inline_size_apply"])
+        self.btn_bwidth_apply.setToolTip(t["inline_bwidth_tip"])
+        self.btn_bwidth_apply.setStyleSheet(btn_style)
+        self.btn_bwidth_apply.clicked.connect(lambda _=False: self.apply_bwidth())
+        row2.addWidget(self.btn_bwidth_apply)
+
+        row2.addStretch(1)
+        outer.addLayout(row2)
 
     def _presenter_base_pt(self) -> float:
         if callable(self._base_size_getter):
@@ -1844,6 +1994,15 @@ class InlineStyleToolbar(QWidget):
             abtn.setToolTip(t[f"inline_align_{key}_tip"])
         self.btn_clear.setText(t["inline_clear_btn"])
         self.btn_clear.setToolTip(t["inline_clear_tip"])
+        self.lbl_border.setText(t["inline_border_label"])
+        for bbtn, hex_code, name in self._bpreset_btns:
+            bbtn.setToolTip(t["inline_bpreset_tip"].format(f"{name} ({hex_code})"))
+        self.btn_bcolor.setText(t["inline_bcolor_btn"])
+        self.btn_bcolor.setToolTip(t["inline_bcolor_tip"])
+        self.lbl_bwidth.setText(t["inline_bwidth_label"])
+        self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
+        self.btn_bwidth_apply.setText(t["inline_size_apply"])
+        self.btn_bwidth_apply.setToolTip(t["inline_bwidth_tip"])
 
     def _pick_color(self):
         c = QColorDialog.getColor(self._last_color, self, self.btn_color.text())
@@ -1851,12 +2010,25 @@ class InlineStyleToolbar(QWidget):
             self._last_color = c
             self.apply_color(c.name().upper())
 
+    def _pick_bcolor(self):
+        c = QColorDialog.getColor(self._last_bcolor, self, self.btn_bcolor.text())
+        if c.isValid():
+            self._last_bcolor = c
+            self.apply_bcolor(c.name().upper())
+
     def apply_color(self, hex_color: str):
         _apply_editor_inline_color(self._editor, hex_color)
 
     def apply_size(self, pt: int = None):
         size_val = self.spin_size.value() if (pt is None or isinstance(pt, bool)) else int(pt)
         _apply_editor_inline_size(self._editor, size_val, presenter_base_pt=self._presenter_base_pt())
+
+    def apply_bcolor(self, hex_color: str):
+        _apply_editor_inline_bcolor(self._editor, hex_color)
+
+    def apply_bwidth(self, width_px: int = None):
+        bw_val = self.spin_bwidth.value() if (width_px is None or isinstance(width_px, bool)) else int(width_px)
+        _apply_editor_inline_bwidth(self._editor, bw_val)
 
     def apply_line_align(self, align: str):
         _apply_editor_line_align(self._editor, align)
@@ -2150,11 +2322,11 @@ class ParagraphCardDelegate(QStyledItemDelegate):
         base_fm = QFontMetrics(base_font)
         max_w = max(20, rect.width())
 
-        wrapped_lines = []  # [(align, [(text, font, fm, color), ...])]
+        wrapped_lines = []  # [(align, [(text, font, fm, color, bcolor, bwidth), ...])]
         for raw_line in (raw_text or "").split("\n"):
             line_align, clean_line = split_line_align(raw_line)
             eff_align = line_align or default_halign
-            runs = parse_styled_runs(clean_line)
+            runs = parse_rich_runs(clean_line)
             if not runs:
                 wrapped_lines.append((eff_align, []))
                 continue
@@ -2162,12 +2334,14 @@ class ParagraphCardDelegate(QStyledItemDelegate):
             # 토큰화 (공백 vs 비공백 단어)
             tokens = []
             cur_word = []
-            for seg_text, color_str, size_spec in runs:
+            for seg_text, color_str, size_spec, bcolor_str, bwidth_val in runs:
                 if not seg_text:
                     continue
                 c = QColor(color_str) if color_str else default_color
                 if not c.isValid():
                     c = default_color
+                bc = QColor(bcolor_str) if (bcolor_str and QColor(bcolor_str).isValid()) else None
+                bw = float(bwidth_val) if bwidth_val is not None else (2.0 if bc is not None else 0.0)
                 f = QFont(base_font)
                 if size_spec is not None:
                     kind, val = size_spec
@@ -2185,19 +2359,19 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                         j = i
                         while j < n and seg_text[j] == " ":
                             j += 1
-                        tokens.append(("space", [(seg_text[i:j], f, fm, c)]))
+                        tokens.append(("space", [(seg_text[i:j], f, fm, c, bc, bw)]))
                         i = j
                     else:
                         j = i
                         while j < n and seg_text[j] != " ":
                             j += 1
-                        cur_word.append((seg_text[i:j], f, fm, c))
+                        cur_word.append((seg_text[i:j], f, fm, c, bc, bw))
                         i = j
             if cur_word:
                 tokens.append(("word", cur_word))
 
             def _sw(sp):
-                return sum(m.horizontalAdvance(t) for t, _, m, _ in sp)
+                return sum(item[2].horizontalAdvance(item[0]) for item in sp)
 
             cur_line = []
             cur_w = 0
@@ -2215,15 +2389,15 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                         wrapped_lines.append((eff_align, cur_line))
                         cur_line, cur_w = [], 0
                     pend, pend_w = [], 0
-                    for st, sf, sfm, sc in spans:
+                    for st, sf, sfm, sc, sbc, sbw in spans:
                         for ch in st:
                             cw = sfm.horizontalAdvance(ch)
                             if cur_line and cur_w + cw > max_w:
                                 wrapped_lines.append((eff_align, cur_line))
-                                cur_line = [(ch, sf, sfm, sc)]
+                                cur_line = [(ch, sf, sfm, sc, sbc, sbw)]
                                 cur_w = cw
                             else:
-                                cur_line.append((ch, sf, sfm, sc))
+                                cur_line.append((ch, sf, sfm, sc, sbc, sbw))
                                 cur_w += cw
                     continue
                 if not cur_line:
@@ -2247,9 +2421,9 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                 lh = base_fm.lineSpacing()
                 metrics.append((eff_align, [], 0, base_fm.ascent(), lh))
             else:
-                lw = sum(m.horizontalAdvance(t) for t, _, m, _ in spans)
-                asc = max(m.ascent() for _, _, m, _ in spans)
-                lh = max(m.lineSpacing() for _, _, m, _ in spans)
+                lw = sum(item[2].horizontalAdvance(item[0]) for item in spans)
+                asc = max(item[2].ascent() for item in spans)
+                lh = max(item[2].lineSpacing() for item in spans)
                 metrics.append((eff_align, spans, lw, asc, lh))
             total_h += lh
 
@@ -2266,10 +2440,20 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                     x = float(rect.left()) + max(0.0, (rect.width() - float(lw)) / 2.0)
                 baseline = y + asc
                 cx = x
-                for st, sf, sfm, sc in spans:
-                    painter.setFont(sf)
-                    painter.setPen(sc)
-                    painter.drawText(QPointF(cx, baseline), st)
+                for st, sf, sfm, sc, sbc, sbw in spans:
+                    if sbw > 0 and (sbc is not None or sbw > 0):
+                        outline_col = sbc if sbc is not None else QColor("#000000")
+                        stroke_w = max(1.0, min(3.5, sbw * 0.45))
+                        path = QPainterPath()
+                        path.addText(QPointF(cx, baseline), sf, st)
+                        painter.strokePath(path, QPen(outline_col, stroke_w,
+                                                      Qt.PenStyle.SolidLine,
+                                                      Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                        painter.fillPath(path, QBrush(sc))
+                    else:
+                        painter.setFont(sf)
+                        painter.setPen(sc)
+                        painter.drawText(QPointF(cx, baseline), st)
                     cx += sfm.horizontalAdvance(st)
             y += lh
         painter.restore()
@@ -4742,6 +4926,57 @@ class MainWindow(QMainWindow):
         lay.addWidget(editor, 1)
         row = QHBoxLayout()
         row.addStretch(1)
+        outer.addLayout(row)
+
+        # 2번째 줄: 선택 글자 테두리 색·두께
+        row2 = QHBoxLayout()
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(5)
+
+        self.lbl_border = QLabel(t["inline_border_label"])
+        self.lbl_border.setStyleSheet("color: #bbbbbb; font-size: 12px;")
+        row2.addWidget(self.lbl_border)
+
+        self._bpreset_btns = []
+        for hex_code, name in self.PRESET_BORDER_COLORS:
+            bbtn = QPushButton("")
+            bbtn.setFixedSize(20, 20)
+            bbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            bbtn.setToolTip(t["inline_bpreset_tip"].format(f"{name} ({hex_code})"))
+            bbtn.setStyleSheet(
+                f"QPushButton {{ background-color: {hex_code}; border: 1px solid #888; border-radius: 4px; }}"
+                f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
+            )
+            bbtn.clicked.connect(lambda _=False, c=hex_code: self.apply_bcolor(c))
+            row2.addWidget(bbtn)
+            self._bpreset_btns.append((bbtn, hex_code, name))
+
+        self.btn_bcolor = QPushButton(t["inline_bcolor_btn"])
+        self.btn_bcolor.setToolTip(t["inline_bcolor_tip"])
+        self.btn_bcolor.setStyleSheet(btn_style)
+        self.btn_bcolor.clicked.connect(self._pick_bcolor)
+        row2.addWidget(self.btn_bcolor)
+
+        row2.addSpacing(8)
+        self.lbl_bwidth = QLabel(t["inline_bwidth_label"])
+        self.lbl_bwidth.setStyleSheet("color: #bbbbbb; font-size: 12px;")
+        row2.addWidget(self.lbl_bwidth)
+
+        self.spin_bwidth = QSpinBox()
+        self.spin_bwidth.setRange(0, 30)
+        self.spin_bwidth.setValue(4)
+        self.spin_bwidth.setMinimumWidth(84)
+        self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
+        row2.addWidget(self.spin_bwidth)
+
+        self.btn_bwidth_apply = QPushButton(t["inline_size_apply"])
+        self.btn_bwidth_apply.setToolTip(t["inline_bwidth_tip"])
+        self.btn_bwidth_apply.setStyleSheet(btn_style)
+        self.btn_bwidth_apply.clicked.connect(lambda _=False: self.apply_bwidth())
+        row2.addWidget(self.btn_bwidth_apply)
+
+        row2.addStretch(1)
+        outer.addLayout(row2)
         btn_save = QPushButton(self.t("image_note_save"))
         btn_cancel = QPushButton(self.t("btn_cancel_plain"))
         btn_save.clicked.connect(dlg.accept)

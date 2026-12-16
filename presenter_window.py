@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QWidget
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from thumbnail_utils import load_display_pixmap
 from text_engine import (
-    has_style_tags, has_line_align_tags, parse_styled_runs, split_line_align, strip_style_tags,
+    has_style_tags, has_line_align_tags, parse_rich_runs, split_line_align, strip_style_tags,
 )
 
 
@@ -150,28 +150,37 @@ def _line_x_for_align(rect, line_w: float, margin_ratio: float, align: str) -> f
 
 
 def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int) -> list:
-    """인라인 스타일·줄 정렬 태그가 포함된 텍스트를 단어 단위로 줄바꿈한다.
+    """인라인 스타일·테두리·줄 정렬 태그가 포함된 텍스트를 단어 단위로 줄바꿈한다.
 
-    반환: 각 줄은 ([(text, QFont, QFontMetrics, QColor), ...], width, ascent, line_h, align) 튜플.
+    반환: 각 줄은 ([(text, QFont, QFontMetrics, QColor, bcolor, bwidth), ...], width, ascent, line_h, align) 튜플.
     """
     base_font = _resolve_run_font(style, None, scale)
     base_fm = QFontMetrics(base_font)
     default_halign = getattr(style, "halign", "center")
+    default_bwidth = float(style.border_width) if (style.border_enabled and style.border_width > 0) else 0.0
 
     # 1) 하드 줄바꿈(\n) 기준으로 분리하고 각 줄의 [align=...] 및 인라인 서식 추출
-    hard_lines = []  # [(align, [(text_part, font, fm, color), ...])]
+    hard_lines = []  # [(align, [(text_part, font, fm, color, bcolor, bwidth), ...])]
     for raw_line in text.split("\n"):
         line_align, clean_line = split_line_align(raw_line)
         eff_align = line_align or default_halign
-        runs = parse_styled_runs(clean_line)
+        runs = parse_rich_runs(clean_line)
         spans = []
-        for seg_text, color_str, size_spec in runs:
+        for seg_text, color_str, size_spec, bcolor_str, bwidth_val in runs:
             if not seg_text:
                 continue
             color = _resolve_run_color(color_str, style.color)
+            bcolor = _resolve_run_color(bcolor_str, style.border_color)
+            if bwidth_val is not None:
+                bwidth = float(bwidth_val)
+            elif bcolor_str and default_bwidth <= 0:
+                # 전체 테두리가 꺼져 있더라도 개별 테두리 색을 지정하면 기본 두께(3)로 그려 준다
+                bwidth = float(max(1, style.border_width or 3))
+            else:
+                bwidth = default_bwidth
             font = _resolve_run_font(style, size_spec, scale)
             fm = QFontMetrics(font)
-            spans.append((seg_text, font, fm, color))
+            spans.append((seg_text, font, fm, color, bcolor, bwidth))
         hard_lines.append((eff_align, spans))
 
     wrapped_lines = []  # [(align, spans)]
@@ -181,9 +190,9 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
             continue
 
         # 2) 공백과 비공백 단어 단위로 토큰화 (단어 중간에 색/크기가 바뀌어도 한 단어로 묶음)
-        tokens = []  # [("space"|"word", [(text, font, fm, color), ...])]
+        tokens = []  # [("space"|"word", [(text, font, fm, color, bcolor, bwidth), ...])]
         cur_word = []
-        for text_part, font, fm, color in hline:
+        for text_part, font, fm, color, bcolor, bwidth in hline:
             i = 0
             n = len(text_part)
             while i < n:
@@ -194,19 +203,19 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
                     j = i
                     while j < n and text_part[j] == " ":
                         j += 1
-                    tokens.append(("space", [(text_part[i:j], font, fm, color)]))
+                    tokens.append(("space", [(text_part[i:j], font, fm, color, bcolor, bwidth)]))
                     i = j
                 else:
                     j = i
                     while j < n and text_part[j] != " ":
                         j += 1
-                    cur_word.append((text_part[i:j], font, fm, color))
+                    cur_word.append((text_part[i:j], font, fm, color, bcolor, bwidth))
                     i = j
         if cur_word:
             tokens.append(("word", cur_word))
 
         def _spans_width(spans):
-            return sum(fm.horizontalAdvance(t) for t, _, fm, _ in spans)
+            return sum(sp[2].horizontalAdvance(sp[0]) for sp in spans)
 
         cur_line = []
         cur_w = 0
@@ -222,26 +231,26 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
 
             word_w = _spans_width(spans)
             if word_w > max_width:
-                # 폭을 넘는 긴 단어: 현재 줄 마무리 후 글자 단위로 분할
                 if cur_line:
                     wrapped_lines.append((eff_align, cur_line))
                     cur_line = []
                     cur_w = 0
                 pending_space = []
                 pending_space_w = 0
-                for sub_t, sub_f, sub_fm, sub_c in spans:
+                for sub_t, sub_f, sub_fm, sub_c, sub_bc, sub_bw in spans:
                     for ch in sub_t:
                         cw = sub_fm.horizontalAdvance(ch)
                         if cur_line and cur_w + cw > max_width:
                             wrapped_lines.append((eff_align, cur_line))
-                            cur_line = [(ch, sub_f, sub_fm, sub_c)]
+                            cur_line = [(ch, sub_f, sub_fm, sub_c, sub_bc, sub_bw)]
                             cur_w = cw
                         else:
-                            if cur_line and cur_line[-1][1] == sub_f and cur_line[-1][3] == sub_c:
-                                prev_t, prev_f, prev_fm, prev_c = cur_line[-1]
-                                cur_line[-1] = (prev_t + ch, prev_f, prev_fm, prev_c)
+                            if (cur_line and cur_line[-1][1] == sub_f and cur_line[-1][3] == sub_c
+                                    and cur_line[-1][4] == sub_bc and cur_line[-1][5] == sub_bw):
+                                pt, pf, pfm, pc, pbc, pbw = cur_line[-1]
+                                cur_line[-1] = (pt + ch, pf, pfm, pc, pbc, pbw)
                             else:
-                                cur_line.append((ch, sub_f, sub_fm, sub_c))
+                                cur_line.append((ch, sub_f, sub_fm, sub_c, sub_bc, sub_bw))
                             cur_w += cw
                 continue
 
@@ -271,15 +280,15 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
         if not spans:
             result.append(([], 0, base_fm.ascent(), base_fm.lineSpacing(), eff_align))
         else:
-            w = sum(fm.horizontalAdvance(t) for t, _, fm, _ in spans)
-            ascent = max(fm.ascent() for _, _, fm, _ in spans)
-            line_h = max(fm.lineSpacing() for _, _, fm, _ in spans)
+            w = sum(sp[2].horizontalAdvance(sp[0]) for sp in spans)
+            ascent = max(sp[2].ascent() for sp in spans)
+            line_h = max(sp[2].lineSpacing() for sp in spans)
             result.append((spans, w, ascent, line_h, eff_align))
     return result
 
 
 def _draw_styled_text_overlay(painter: QPainter, rect, text: str, style: TextStyle, margin_ratio=0.06):
-    """인라인 스타일([color=...], [size=...]) 또는 줄별 정렬([align=...])이 포함된 텍스트를 그린다."""
+    """인라인 스타일([color=...], [size=...], [bcolor=...], [bwidth=...]) 또는 줄별 정렬([align=...])을 그린다."""
     max_w = max(50, int(rect.width() * (1 - 2 * margin_ratio)))
     area_top, area_h = text_area(rect, style)
 
@@ -311,26 +320,26 @@ def _draw_styled_text_overlay(painter: QPainter, rect, text: str, style: TextSty
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-    pen = None
-    if style.border_enabled and style.border_width > 0:
-        pen = QPen(style.border_color, style.border_width,
-                   Qt.PenStyle.SolidLine,
-                   Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
 
     for spans, line_w, ascent, line_h, line_align in lines:
         if spans:
             x = _line_x_for_align(rect, line_w, margin_ratio, line_align)
             baseline = float(y + ascent)
-            if pen is not None:
-                cx = x
-                for seg_text, seg_font, seg_fm, _seg_color in spans:
-                    if seg_text:
+            # 1) 테두리 먼저 (구간별 테두리 색·두께 반영)
+            cx = x
+            for seg_text, seg_font, seg_fm, _seg_color, seg_bcolor, seg_bwidth in spans:
+                if seg_text:
+                    if seg_bwidth > 0:
+                        pen = QPen(seg_bcolor, seg_bwidth,
+                                   Qt.PenStyle.SolidLine,
+                                   Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
                         path = QPainterPath()
                         path.addText(QPointF(cx, baseline), seg_font, seg_text)
                         painter.strokePath(path, pen)
-                        cx += seg_fm.horizontalAdvance(seg_text)
+                    cx += seg_fm.horizontalAdvance(seg_text)
+            # 2) 글자 채우기
             cx = x
-            for seg_text, seg_font, seg_fm, seg_color in spans:
+            for seg_text, seg_font, seg_fm, seg_color, _seg_bcolor, _seg_bwidth in spans:
                 if seg_text:
                     path = QPainterPath()
                     path.addText(QPointF(cx, baseline), seg_font, seg_text)

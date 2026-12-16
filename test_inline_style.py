@@ -224,6 +224,45 @@ def main():
     check("슬라이드 카드 미리보기에 왼쪽 정렬 반영", bool(yellow_xs) and min(yellow_xs) < 40,
           f"min_x={min(yellow_xs) if yellow_xs else None}")
 
+    print("\n6) 선택 글자 개별 테두리 색상·두께 (bcolor / bwidth)")
+    ed5 = QTextEdit()
+    ed5.setPlainText("주의 말씀은 내 발에 등")
+    bar5 = InlineStyleToolbar(ed5, lang="ko", default_size=72)
+    c5 = ed5.textCursor()
+    c5.setPosition(3)
+    c5.setPosition(5, c5.MoveMode.KeepAnchor)  # "말씀"
+    ed5.setTextCursor(c5)
+    bar5._bpreset_btns[2][0].click()  # 빨강(#D32F2F) 테두리
+    bar5.spin_bwidth.setValue(8)
+    bar5.btn_bwidth_apply.click()
+    exp5 = export_styled_text_from_editor(ed5)
+    check("편집창에 테두리 태그 명령어가 보이지 않음",
+          ed5.toPlainText() == "주의 말씀은 내 발에 등", repr(ed5.toPlainText()))
+    check("개별 테두리 색·두께 내보내기 정확함",
+          exp5 == "주의 [bcolor=#D32F2F][bwidth=8]말씀[/bwidth][/bcolor]은 내 발에 등",
+          repr(exp5))
+    ed6 = QTextEdit()
+    load_styled_text_into_editor(ed6, exp5)
+    check("개별 테두리 불러오기 → 내보내기 왕복 일치",
+          export_styled_text_from_editor(ed6) == exp5, repr(export_styled_text_from_editor(ed6)))
+
+    # 실제 송출 렌더링: 전역 테두리는 검정(2px)인데 선택 구간만 빨강(#D32F2F, 8px) 테두리가 그려지는지
+    bimg = QImage(800, 260, QImage.Format.Format_ARGB32)
+    bimg.fill(QColor(0, 0, 0))
+    bp = QPainter(bimg)
+    draw_text_overlay(
+        bp, QRect(0, 0, 800, 260), exp5,
+        TextStyle(size=54, color=QColor("#FFFFFF"), border_enabled=True,
+                  border_width=2, border_color=QColor("#000000")),
+    )
+    bp.end()
+    check("송출 화면에 선택 구간 빨강 테두리(#D32F2F) 픽셀이 그려짐",
+          has_color_near(bimg, QColor("#D32F2F"), tol=45))
+    _clear_editor_inline_tags(ed5)
+    check("서식 지우기 시 개별 테두리도 함께 제거",
+          export_styled_text_from_editor(ed5) == "주의 말씀은 내 발에 등",
+          repr(export_styled_text_from_editor(ed5)))
+
     print()
     if FAILURES:
         print(f"실패 {len(FAILURES)}건: {FAILURES}")

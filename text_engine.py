@@ -7,11 +7,15 @@
 
 import re
 
-# 인라인 서식 태그: [color=#FFD700]...[/color], [size=72]...[/size], [size=130%]...[/size]
+# 인라인 서식 태그: [color=#FFD700]...[/color], [size=72]...[/size], [size=130%]...[/size],
+#                  [bcolor=#000000]...[/bcolor], [bwidth=5]...[/bwidth]
 # 줄 정렬 태그: [align=left|center|right] (선택적 [/align] 포함)
 # 일반 대괄호([1절], [후렴] 등)는 건드리지 않도록 정확한 형식만 인식한다.
 _STYLE_TAG_RE = re.compile(
-    r"\[(color=(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+)|/color|size=\d+(?:\.\d+)?%?|/size)\]",
+    r"\[(color=(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+)|/color"
+    r"|size=\d+(?:\.\d+)?%?|/size"
+    r"|bcolor=(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+)|/bcolor"
+    r"|bwidth=\d+(?:\.\d+)?|/bwidth)\]",
     re.IGNORECASE,
 )
 _LINE_ALIGN_TAG_RE = re.compile(
@@ -61,17 +65,20 @@ def strip_style_tags(text: str) -> str:
     return _LINE_ALIGN_TAG_RE.sub("", _STYLE_TAG_RE.sub("", text))
 
 
-def parse_styled_runs(text: str) -> list:
-    """텍스트를 인라인 스타일 조각 리스트로 파싱한다.
+def parse_rich_runs(text: str) -> list:
+    """텍스트를 인라인 스타일 조각 리스트(색상·크기·테두리색·테두리두께)로 파싱한다.
 
-    반환: [(segment_text, color_str_or_None, size_spec_or_None), ...]
-    - color_str_or_None: "#FFD700" 등 색상 문자열 또는 None(기본 색)
+    반환: [(segment_text, color_or_None, size_spec_or_None, bcolor_or_None, bwidth_or_None), ...]
+    - color_or_None / bcolor_or_None: "#FFD700" 등 색상 문자열 또는 None(기본 색)
     - size_spec_or_None: ("pt", 72.0) 또는 ("pct", 1.3) 또는 None(기본 크기)
+    - bwidth_or_None: float (0.0~30.0) 또는 None(기본 테두리 두께)
     """
     if not text:
         return []
     color_stack = []
     size_stack = []
+    bcolor_stack = []
+    bwidth_stack = []
     runs = []
     pos = 0
     for m in _STYLE_TAG_RE.finditer(text):
@@ -80,6 +87,8 @@ def parse_styled_runs(text: str) -> list:
                 text[pos:m.start()],
                 color_stack[-1] if color_stack else None,
                 size_stack[-1] if size_stack else None,
+                bcolor_stack[-1] if bcolor_stack else None,
+                bwidth_stack[-1] if bwidth_stack else None,
             ))
         tag = m.group(1)
         lower = tag.lower()
@@ -104,14 +113,37 @@ def parse_styled_runs(text: str) -> list:
         elif lower == "/size":
             if size_stack:
                 size_stack.pop()
+        elif lower.startswith("bcolor="):
+            bcolor_stack.append(tag[7:].strip())
+        elif lower == "/bcolor":
+            if bcolor_stack:
+                bcolor_stack.pop()
+        elif lower.startswith("bwidth="):
+            raw_val = tag[7:].strip()
+            try:
+                bw = float(raw_val)
+                if bw >= 0:
+                    bwidth_stack.append(max(0.0, min(30.0, bw)))
+            except ValueError:
+                pass
+        elif lower == "/bwidth":
+            if bwidth_stack:
+                bwidth_stack.pop()
         pos = m.end()
     if pos < len(text):
         runs.append((
             text[pos:],
             color_stack[-1] if color_stack else None,
             size_stack[-1] if size_stack else None,
+            bcolor_stack[-1] if bcolor_stack else None,
+            bwidth_stack[-1] if bwidth_stack else None,
         ))
     return runs
+
+
+def parse_styled_runs(text: str) -> list:
+    """텍스트를 인라인 스타일 조각 리스트(색상·크기)로 파싱한다 (하위 호환용)."""
+    return [(t, c, s) for (t, c, s, _bc, _bw) in parse_rich_runs(text)]
 
 
 def split_paragraphs(text: str) -> list:
