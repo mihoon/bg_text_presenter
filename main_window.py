@@ -251,6 +251,8 @@ TRANSLATIONS = {
         "bible_group": "📖 성경 송출",
         "bible_all_chapter": "장 전체",
         "bible_all_chapter_tip": "현재 장의 모든 절을 선택합니다",
+        "bible_num_only_btn": "절번호",
+        "bible_num_only_tip": "켜면 절 숫자만 격자로 표시하고, 끄면 절 내용을 표시합니다 (Ctrl·Shift 다중 선택 지원)",
         "bible_send_btn": "➕ 추가",
         "bible_send_tip": "선택한 절들을 왼쪽 목록에 추가하고 한 절씩 슬라이드로 불러옵니다 (Ctrl/Shift 다중 선택)",
         "bible_verse_tip": "Ctrl·Shift 클릭으로 여러 절 선택 후 [➕ 추가], 더블클릭으로 즉시 송출",
@@ -641,6 +643,8 @@ TRANSLATIONS = {
         "bible_group": "📖 Bible",
         "bible_all_chapter": "All",
         "bible_all_chapter_tip": "Select all verses in the current chapter",
+        "bible_num_only_btn": "Nums",
+        "bible_num_only_tip": "Toggle between verse-number grid and verse-text list (supports Ctrl/Shift multi-select)",
         "bible_send_btn": "➕ Add",
         "bible_send_tip": "Add selected verses to the left library list (1 verse per slide, Ctrl/Shift multi-select)",
         "bible_verse_tip": "Ctrl/Shift-click to select multiple verses, then Add (double-click to show immediately)",
@@ -3241,6 +3245,9 @@ class MainWindow(QMainWindow):
             self.grp_bible.setTitle(self.t("bible_group"))
             self.btn_bible_all.setText(self.t("bible_all_chapter"))
             self.btn_bible_all.setToolTip(self.t("bible_all_chapter_tip"))
+            if hasattr(self, "btn_bible_num_only"):
+                self.btn_bible_num_only.setText(self.t("bible_num_only_btn"))
+                self.btn_bible_num_only.setToolTip(self.t("bible_num_only_tip"))
             self.btn_bible_send.setText(self.t("bible_send_btn"))
             self.btn_bible_send.setToolTip(self.t("bible_send_tip"))
             self.list_bible_verses.setToolTip(self.t("bible_verse_tip"))
@@ -4324,6 +4331,17 @@ class MainWindow(QMainWindow):
         self.btn_bible_all.clicked.connect(self._bible_select_all_verses)
         bible_row2.addWidget(self.btn_bible_all)
 
+        self.btn_bible_num_only = QPushButton(self.t("bible_num_only_btn"))
+        self.btn_bible_num_only.setCheckable(True)
+        self.btn_bible_num_only.setToolTip(self.t("bible_num_only_tip"))
+        self.btn_bible_num_only.setStyleSheet(
+            "QPushButton { background-color: #3e3e42; color: #dddddd; font-size: 11px; padding: 4px 6px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #4e4e52; }"
+            "QPushButton:checked { background-color: #007acc; color: white; font-weight: bold; }"
+        )
+        self.btn_bible_num_only.toggled.connect(self._on_bible_view_mode_toggled)
+        bible_row2.addWidget(self.btn_bible_num_only)
+
         self.btn_bible_send = QPushButton(self.t("bible_send_btn"))
         self.btn_bible_send.setToolTip(self.t("bible_send_tip"))
         self.btn_bible_send.setStyleSheet(
@@ -4334,17 +4352,17 @@ class MainWindow(QMainWindow):
         bible_row2.addWidget(self.btn_bible_send)
         bible_layout.addLayout(bible_row2)
 
-        # 절 목록 (Ctrl / Shift 다중 선택, 더블클릭 즉시 송출)
+        # 절 목록 (Ctrl / Shift 다중 선택, 더블클릭 즉시 송출, 내용 보기 ↔ 절 번호만 보기)
+        self._bible_num_only = False
         self.list_bible_verses = QListWidget()
         self.list_bible_verses.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.list_bible_verses.setSpacing(0)
+        self.list_bible_verses.setUniformItemSizes(True)
+        self.list_bible_verses.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list_bible_verses.setToolTip(self.t("bible_verse_tip"))
         self.list_bible_verses.setMinimumHeight(90)
-        self.list_bible_verses.setStyleSheet(
-            "QListWidget { background-color: #1a1a1a; color: #f0f0f0; border: 1px solid #333337; border-radius: 4px; font-size: 12px; }"
-            "QListWidget::item { padding: 3px 5px; }"
-            "QListWidget::item:selected { background-color: #005a9e; color: white; }"
-        )
         self.list_bible_verses.itemDoubleClicked.connect(self._on_bible_verse_double_clicked)
+        self._apply_bible_verse_list_style()
         bible_layout.addWidget(self.list_bible_verses, 1)
 
         # --- 텍스트 스타일 (컴팩트 1줄 배치) ---
@@ -4592,6 +4610,16 @@ class MainWindow(QMainWindow):
             self._bible_cache[name] = bible_engine.BibleTranslation(name, path)
             self.combo_bible_version.addItem(name, name)
         self.combo_bible_version.blockSignals(False)
+        try:
+            saved_num = self.settings.value("bible/num_only", False)
+            is_num = str(saved_num).lower() in ("true", "1") if isinstance(saved_num, str) else bool(saved_num)
+        except Exception:
+            is_num = False
+        self._bible_num_only = is_num
+        self.btn_bible_num_only.blockSignals(True)
+        self.btn_bible_num_only.setChecked(is_num)
+        self.btn_bible_num_only.blockSignals(False)
+        self._apply_bible_verse_list_style()
         self._on_bible_version_changed(0)
 
     def _current_bible(self):
@@ -4642,6 +4670,53 @@ class MainWindow(QMainWindow):
         self.combo_bible_chapter.blockSignals(False)
         self._on_bible_chapter_changed(self.combo_bible_chapter.currentIndex())
 
+    def _apply_bible_verse_list_style(self):
+        """성경 절 목록을 '내용 보기'(빈 줄 없이 촘촘한 리스트) 또는 '절 번호만 보기'(격자)로 설정한다."""
+        lst = self.list_bible_verses
+        if self._bible_num_only:
+            lst.setViewMode(QListWidget.ViewMode.IconMode)
+            lst.setFlow(QListWidget.Flow.LeftToRight)
+            lst.setWrapping(True)
+            lst.setResizeMode(QListWidget.ResizeMode.Adjust)
+            lst.setMovement(QListWidget.Movement.Static)
+            lst.setSpacing(2)
+            lst.setStyleSheet(
+                "QListWidget { background-color: #1a1a1a; color: #f0f0f0; border: 1px solid #333337; border-radius: 4px; font-size: 12px; }"
+                "QListWidget::item { background-color: #2a2a2e; border: 1px solid #3e3e42; border-radius: 4px; padding: 0px; margin: 0px; }"
+                "QListWidget::item:hover { background-color: #3a3a40; border-color: #00bcd4; }"
+                "QListWidget::item:selected { background-color: #007acc; border-color: #66b2ff; color: white; font-weight: bold; }"
+            )
+        else:
+            lst.setViewMode(QListWidget.ViewMode.ListMode)
+            lst.setFlow(QListWidget.Flow.TopToBottom)
+            lst.setWrapping(False)
+            lst.setSpacing(0)
+            lst.setStyleSheet(
+                "QListWidget { background-color: #1a1a1a; color: #f0f0f0; border: 1px solid #333337; border-radius: 4px; font-size: 12px; }"
+                "QListWidget::item { padding: 1px 4px; margin: 0px; border: none; }"
+                "QListWidget::item:selected { background-color: #005a9e; color: white; }"
+            )
+
+    def _on_bible_view_mode_toggled(self, num_only: bool):
+        """절 내용 보기 ↔ 절 번호만 보기 전환 (현재 선택된 절 유지)."""
+        self._bible_num_only = bool(num_only)
+        selected_vnums = {
+            (it.data(Qt.ItemDataRole.UserRole) or (0, ""))[0]
+            for it in self.list_bible_verses.selectedItems()
+        }
+        self._apply_bible_verse_list_style()
+        self._on_bible_chapter_changed(self.combo_bible_chapter.currentIndex())
+        if selected_vnums:
+            for i in range(self.list_bible_verses.count()):
+                it = self.list_bible_verses.item(i)
+                vnum = (it.data(Qt.ItemDataRole.UserRole) or (0, ""))[0]
+                if vnum in selected_vnums:
+                    it.setSelected(True)
+        try:
+            self.settings.setValue("bible/num_only", self._bible_num_only)
+        except Exception:
+            pass
+
     def _on_bible_chapter_changed(self, _index: int = 0):
         bible = self._current_bible()
         bnum = self.combo_bible_book.currentData()
@@ -4650,9 +4725,16 @@ class MainWindow(QMainWindow):
         if bible is None or not bnum or not cnum:
             return
         for vnum, vtxt in bible.verses(bnum, cnum):
-            item = QListWidgetItem(f"{vnum}  {vtxt}")
+            one_line = " ".join(vtxt.split())
+            if self._bible_num_only:
+                item = QListWidgetItem(str(vnum))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setSizeHint(QSize(34, 26))
+            else:
+                item = QListWidgetItem(f"{vnum} {one_line}")
+                item.setSizeHint(QSize(0, 20))
             item.setData(Qt.ItemDataRole.UserRole, (int(vnum), vtxt))
-            item.setToolTip(f"{vnum}: {vtxt}")
+            item.setToolTip(f"{vnum}: {one_line}")
             self.list_bible_verses.addItem(item)
 
     def _bible_select_all_verses(self):
@@ -4686,10 +4768,32 @@ class MainWindow(QMainWindow):
             return ",".join(ranges) + "절"
         return ",".join(ranges[:2]) + f" 외 {len(nums)}절"
 
+    def _bible_passages_dir(self) -> str:
+        """추가한 성경 .txt 파일을 저장할 폴더 (실행 파일 옆 '성경_저장' 폴더).
+
+        테스트 환경(BGPT_SETTINGS_DIR)에서는 임시 설정 폴더 아래에 두고,
+        실행 파일 폴더에 쓰기 권한이 없으면 AppData 설정 폴더로 자동 대체한다.
+        """
+        if os.environ.get("BGPT_SETTINGS_DIR"):
+            folder = os.path.join(self._settings_dir, "성경_저장")
+            os.makedirs(folder, exist_ok=True)
+            return folder
+        if getattr(sys, "frozen", False):
+            base = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            base = os.path.dirname(os.path.abspath(__file__))
+        folder = os.path.join(base, "성경_저장")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            return folder
+        except OSError:
+            fallback = os.path.join(self._settings_dir, "성경_저장")
+            os.makedirs(fallback, exist_ok=True)
+            return fallback
+
     def _save_bible_passage_file(self, bible, bnum: int, cnum: int, ordered_items: list) -> tuple:
-        """선택된 절들을 settings_dir/bible_passages 아래 .txt 파일로 저장하고 (제목, 경로) 반환."""
-        folder = os.path.join(self._settings_dir, "bible_passages")
-        os.makedirs(folder, exist_ok=True)
+        """선택된 절들을 실행 파일 아래 '성경_저장' 폴더에 .txt 파일로 저장하고 (제목, 경로) 반환."""
+        folder = self._bible_passages_dir()
         slides = []
         vnums = []
         for it in ordered_items:

@@ -97,6 +97,29 @@ def main():
           repr(w.presenter.text_overlay.text()))
     check("RCPV 추가 후 왼쪽 목록에 4개 성경이 모두 유지됨",
           len(w._get_registered_text_files()) == 4, str(w._get_registered_text_files()))
+    check("성경 저장 폴더 이름이 '성경_저장'임",
+          os.path.basename(os.path.dirname(w._get_registered_text_files()[0])) == "성경_저장",
+          w._get_registered_text_files()[0])
+
+    # 절 번호만 보기 ↔ 내용 보기 전환 테스트
+    from PySide6.QtWidgets import QListWidget, QAbstractItemView
+    check("내용 보기 모드에서 절 사이 빈 줄(spacing) 없음", w.list_bible_verses.spacing() == 0)
+    w.btn_bible_num_only.click()
+    check("절번호 버튼 클릭 시 격자(IconMode)로 전환됨",
+          w.list_bible_verses.viewMode() == QListWidget.ViewMode.IconMode)
+    check("절번호 모드에서 항목 텍스트가 숫자만 표시됨",
+          w.list_bible_verses.item(0).text() == "1" and w.list_bible_verses.item(9).text() == "10",
+          f"{w.list_bible_verses.item(0).text()}, {w.list_bible_verses.item(9).text()}")
+    check("절번호 모드에서 Ctrl/Shift 다중 선택(ExtendedSelection) 지원",
+          w.list_bible_verses.selectionMode() == QAbstractItemView.SelectionMode.ExtendedSelection)
+    # 2~4절 선택 후 다시 내용 보기로 전환해도 선택 유지
+    w.list_bible_verses.clearSelection()
+    for r in (1, 2, 3):
+        w.list_bible_verses.item(r).setSelected(True)
+    w.btn_bible_num_only.click()
+    check("내용 보기로 되돌려도 선택한 3개 절이 유지됨",
+          len(w.list_bible_verses.selectedItems()) == 3,
+          str(len(w.list_bible_verses.selectedItems())))
 
     w.close()
     print()
