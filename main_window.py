@@ -4347,8 +4347,6 @@ class MainWindow(QMainWindow):
         self.list_bible_verses.itemDoubleClicked.connect(self._on_bible_verse_double_clicked)
         bible_layout.addWidget(self.list_bible_verses, 1)
 
-        layout.addWidget(self.grp_bible, 1)
-
         # --- 텍스트 스타일 (컴팩트 1줄 배치) ---
         self.grp_style = QGroupBox("🎨 글자 스타일")
         style_layout = QVBoxLayout(self.grp_style)
@@ -4473,7 +4471,14 @@ class MainWindow(QMainWindow):
         row_margin.addWidget(self.spin_margin_bottom, 1)
         style_layout.addLayout(row_margin)
 
-        layout.addWidget(self.grp_style)
+        self.bible_style_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.bible_style_splitter.setChildrenCollapsible(False)
+        self.bible_style_splitter.addWidget(self.grp_bible)
+        self.bible_style_splitter.addWidget(self.grp_style)
+        self.bible_style_splitter.setStretchFactor(0, 1)
+        self.bible_style_splitter.setStretchFactor(1, 0)
+        self.bible_style_splitter.setSizes([260, 185])
+        layout.addWidget(self.bible_style_splitter, 1)
 
         self._init_bible_panel()
 
@@ -4542,6 +4547,8 @@ class MainWindow(QMainWindow):
             images = mix_kind == "image"
         notes_mode = pptx or images or mix_kind == "slide"   # 오른쪽 칸에 노트를 보여 주는 모드
         self.grp_edit.setVisible(False)
+        if hasattr(self, "bible_style_splitter"):
+            self.bible_style_splitter.setVisible(not notes_mode)
         if hasattr(self, "grp_bible"):
             self.grp_bible.setVisible(not notes_mode)
         self.grp_style.setVisible(not notes_mode)
@@ -5467,6 +5474,7 @@ class MainWindow(QMainWindow):
             ("window/splitter_main", getattr(self, "main_splitter", None)),
             ("window/splitter_left", getattr(self, "left_splitter", None)),
             ("window/splitter_right", getattr(self, "right_splitter", None)),
+            ("window/splitter_bible_style", getattr(self, "bible_style_splitter", None)),
         ):
             state = s.value(key)
             if state is not None and splitter is not None:
@@ -5486,6 +5494,7 @@ class MainWindow(QMainWindow):
             ("window/splitter_main", getattr(self, "main_splitter", None)),
             ("window/splitter_left", getattr(self, "left_splitter", None)),
             ("window/splitter_right", getattr(self, "right_splitter", None)),
+            ("window/splitter_bible_style", getattr(self, "bible_style_splitter", None)),
         ):
             if splitter is not None:
                 try:
