@@ -172,10 +172,12 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
             color = _resolve_run_color(color_str, style.color)
             bcolor = _resolve_run_color(bcolor_str, style.border_color)
             if bwidth_val is not None:
-                bwidth = float(bwidth_val)
+                # strokePath는 글자 윤곽선 안팎으로 절반씩 그려지므로, 지정한 두께(px)가
+                # 바깥쪽에 온전히 보이도록 2배 폭으로 스트로크한다 (0이면 테두리 없음)
+                bwidth = float(bwidth_val) * 2.0
             elif bcolor_str and default_bwidth <= 0:
                 # 전체 테두리가 꺼져 있더라도 개별 테두리 색을 지정하면 기본 두께(3)로 그려 준다
-                bwidth = float(max(1, style.border_width or 3))
+                bwidth = float(max(1, style.border_width or 3)) * 2.0
             else:
                 bwidth = default_bwidth
             font = _resolve_run_font(style, size_spec, scale)

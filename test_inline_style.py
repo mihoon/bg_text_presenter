@@ -112,11 +112,10 @@ def main():
           export_styled_text_from_editor(ed) == "하나님은 [color=#FFD700]사랑[/color]이시라",
           repr(export_styled_text_from_editor(ed)))
 
-    # 크기 스핀박스 변경 후 실제 '적용' 버튼 클릭 (clicked(bool) 버그 방지 검증!)
+    # 크기 스핀박스 값을 바꾸면 별도 적용 버튼 없이 즉시 반영
     bar.spin_size.setValue(80)
-    bar.btn_size_apply.click()
     exported = export_styled_text_from_editor(ed)
-    check("적용 버튼 클릭 시 크기 80pt 반영",
+    check("크기 숫자 변경 시 별도 버튼 없이 80pt 즉시 반영",
           exported == "하나님은 [color=#FFD700][size=80]사랑[/size][/color]이시라",
           repr(exported))
 
@@ -234,11 +233,10 @@ def main():
     ed5.setTextCursor(c5)
     bar5._bpreset_btns[2][0].click()  # 빨강(#D32F2F) 테두리
     bar5.spin_bwidth.setValue(8)
-    bar5.btn_bwidth_apply.click()
     exp5 = export_styled_text_from_editor(ed5)
     check("편집창에 테두리 태그 명령어가 보이지 않음",
           ed5.toPlainText() == "주의 말씀은 내 발에 등", repr(ed5.toPlainText()))
-    check("개별 테두리 색·두께 내보내기 정확함",
+    check("개별 테두리 색·두께 즉시 반영 및 내보내기 정확함",
           exp5 == "주의 [bcolor=#D32F2F][bwidth=8]말씀[/bwidth][/bcolor]은 내 발에 등",
           repr(exp5))
     ed6 = QTextEdit()

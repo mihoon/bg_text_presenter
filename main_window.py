@@ -1666,7 +1666,8 @@ def _apply_editor_inline_color(editor: QTextEdit, hex_color: str):
     editor.setFocus()
 
 
-def _apply_editor_inline_size(editor: QTextEdit, pt: int, presenter_base_pt: float = 48.0):
+def _apply_editor_inline_size(editor: QTextEdit, pt: int, presenter_base_pt: float = 48.0,
+                              refocus_editor: bool = True):
     """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 크기를 실제로 변경한다."""
     size_val = max(8, min(400, int(pt)))
     ed_pt = editor.font().pointSize()
@@ -1684,7 +1685,8 @@ def _apply_editor_inline_size(editor: QTextEdit, pt: int, presenter_base_pt: flo
         editor.setTextCursor(cursor)
     else:
         editor.mergeCurrentCharFormat(fmt)
-    editor.setFocus()
+    if refocus_editor:
+        editor.setFocus()
 
 
 def _apply_editor_line_align(editor: QTextEdit, align: str):
@@ -1722,7 +1724,8 @@ def _apply_editor_inline_bcolor(editor: QTextEdit, hex_color: str):
     editor.setFocus()
 
 
-def _apply_editor_inline_bwidth(editor: QTextEdit, width_px: int, clear_color_if_zero: bool = False):
+def _apply_editor_inline_bwidth(editor: QTextEdit, width_px: int, clear_color_if_zero: bool = False,
+                                refocus_editor: bool = True):
     """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 테두리 두께를 변경한다 (0 = 테두리 없음)."""
     bw_val = max(0, min(30, int(width_px)))
     bw_str = str(bw_val)
@@ -1740,7 +1743,8 @@ def _apply_editor_inline_bwidth(editor: QTextEdit, width_px: int, clear_color_if
         editor.setTextCursor(cursor)
     else:
         editor.mergeCurrentCharFormat(fmt)
-    editor.setFocus()
+    if refocus_editor:
+        editor.setFocus()
 
 
 def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center"):
@@ -1880,13 +1884,8 @@ class InlineStyleToolbar(QWidget):
         self.spin_size.setValue(max(8, min(400, int(default_size))))
         self.spin_size.setMinimumWidth(94)
         self.spin_size.setToolTip(t["inline_size_tip"])
+        self.spin_size.valueChanged.connect(self._on_spin_size_changed)
         row.addWidget(self.spin_size)
-
-        self.btn_size_apply = QPushButton(t["inline_size_apply"])
-        self.btn_size_apply.setToolTip(t["inline_size_tip"])
-        self.btn_size_apply.setStyleSheet(btn_style)
-        self.btn_size_apply.clicked.connect(lambda _=False: self.apply_size())
-        row.addWidget(self.btn_size_apply)
 
         row.addSpacing(8)
         self._align_btns = {}
@@ -1956,13 +1955,8 @@ class InlineStyleToolbar(QWidget):
         self.spin_bwidth.setValue(4)
         self.spin_bwidth.setMinimumWidth(94)
         self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
+        self.spin_bwidth.valueChanged.connect(self._on_spin_bwidth_changed)
         row2.addWidget(self.spin_bwidth)
-
-        self.btn_bwidth_apply = QPushButton(t["inline_size_apply"])
-        self.btn_bwidth_apply.setToolTip(t["inline_bwidth_tip"])
-        self.btn_bwidth_apply.setStyleSheet(btn_style)
-        self.btn_bwidth_apply.clicked.connect(lambda _=False: self.apply_bwidth())
-        row2.addWidget(self.btn_bwidth_apply)
 
         row2.addSpacing(6)
         self.btn_bno_border = QPushButton(t["inline_bno_border_btn"])
@@ -1973,6 +1967,10 @@ class InlineStyleToolbar(QWidget):
 
         row2.addStretch(1)
         outer.addLayout(row2)
+
+        # 커서/선택이 바뀔 때 현재 글자의 크기·테두리 두께를 숫자 칸에 동기화한다
+        self._editor.selectionChanged.connect(self._sync_spins_from_cursor)
+        self._editor.cursorPositionChanged.connect(self._sync_spins_from_cursor)
 
     def _presenter_base_pt(self) -> float:
         if callable(self._base_size_getter):
@@ -2001,8 +1999,6 @@ class InlineStyleToolbar(QWidget):
         self.btn_color.setToolTip(t["inline_color_tip"])
         self.lbl_size.setText(t["inline_size_label"])
         self.spin_size.setToolTip(t["inline_size_tip"])
-        self.btn_size_apply.setText(t["inline_size_apply"])
-        self.btn_size_apply.setToolTip(t["inline_size_tip"])
         for key, abtn in self._align_btns.items():
             abtn.setToolTip(t[f"inline_align_{key}_tip"])
         self.btn_clear.setText(t["inline_clear_btn"])
@@ -2014,10 +2010,39 @@ class InlineStyleToolbar(QWidget):
         self.btn_bcolor.setToolTip(t["inline_bcolor_tip"])
         self.lbl_bwidth.setText(t["inline_bwidth_label"])
         self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
-        self.btn_bwidth_apply.setText(t["inline_size_apply"])
-        self.btn_bwidth_apply.setToolTip(t["inline_bwidth_tip"])
         self.btn_bno_border.setText(t["inline_bno_border_btn"])
         self.btn_bno_border.setToolTip(t["inline_bno_border_tip"])
+
+    def _sync_spins_from_cursor(self):
+        """현재 선택한 글자의 크기·테두리 두께를 숫자 입력칸에 표시한다 (신호 재발생 방지)."""
+        cur = self._editor.textCursor()
+        fmt = cur.charFormat()
+        sz_str = str(fmt.property(PROP_INLINE_SIZE) or "").strip()
+        if sz_str and not sz_str.endswith("%"):
+            try:
+                sz_val = int(round(float(sz_str)))
+                self.spin_size.blockSignals(True)
+                self.spin_size.setValue(max(8, min(400, sz_val)))
+                self.spin_size.blockSignals(False)
+            except ValueError:
+                pass
+        bw_str = str(fmt.property(PROP_INLINE_BWIDTH) or "").strip()
+        if bw_str:
+            try:
+                bw_val = int(round(float(bw_str)))
+                self.spin_bwidth.blockSignals(True)
+                self.spin_bwidth.setValue(max(0, min(30, bw_val)))
+                self.spin_bwidth.blockSignals(False)
+            except ValueError:
+                pass
+
+    def _on_spin_size_changed(self, value: int):
+        _apply_editor_inline_size(
+            self._editor, int(value), presenter_base_pt=self._presenter_base_pt(), refocus_editor=False,
+        )
+
+    def _on_spin_bwidth_changed(self, value: int):
+        _apply_editor_inline_bwidth(self._editor, int(value), refocus_editor=False)
 
     def _pick_color(self):
         c = QColorDialog.getColor(self._last_color, self, self.btn_color.text())
@@ -2054,6 +2079,9 @@ class InlineStyleToolbar(QWidget):
         _apply_editor_inline_bwidth(self._editor, bw_val)
 
     def apply_no_border(self):
+        self.spin_bwidth.blockSignals(True)
+        self.spin_bwidth.setValue(0)
+        self.spin_bwidth.blockSignals(False)
         _apply_editor_inline_bwidth(self._editor, 0, clear_color_if_zero=True)
 
     def apply_line_align(self, align: str):
@@ -4993,13 +5021,8 @@ class MainWindow(QMainWindow):
         self.spin_bwidth.setValue(4)
         self.spin_bwidth.setMinimumWidth(94)
         self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
+        self.spin_bwidth.valueChanged.connect(self._on_spin_bwidth_changed)
         row2.addWidget(self.spin_bwidth)
-
-        self.btn_bwidth_apply = QPushButton(t["inline_size_apply"])
-        self.btn_bwidth_apply.setToolTip(t["inline_bwidth_tip"])
-        self.btn_bwidth_apply.setStyleSheet(btn_style)
-        self.btn_bwidth_apply.clicked.connect(lambda _=False: self.apply_bwidth())
-        row2.addWidget(self.btn_bwidth_apply)
 
         row2.addSpacing(6)
         self.btn_bno_border = QPushButton(t["inline_bno_border_btn"])
@@ -5010,6 +5033,10 @@ class MainWindow(QMainWindow):
 
         row2.addStretch(1)
         outer.addLayout(row2)
+
+        # 커서/선택이 바뀔 때 현재 글자의 크기·테두리 두께를 숫자 칸에 동기화한다
+        self._editor.selectionChanged.connect(self._sync_spins_from_cursor)
+        self._editor.cursorPositionChanged.connect(self._sync_spins_from_cursor)
         btn_save = QPushButton(self.t("image_note_save"))
         btn_cancel = QPushButton(self.t("btn_cancel_plain"))
         btn_save.clicked.connect(dlg.accept)
