@@ -97,8 +97,8 @@ def main():
           repr(w.presenter.text_overlay.text()))
     check("RCPV 추가 후 왼쪽 목록에 4개 성경이 모두 유지됨",
           len(w._get_registered_text_files()) == 4, str(w._get_registered_text_files()))
-    check("성경 저장 폴더 이름이 '성경_저장'임",
-          os.path.basename(os.path.dirname(w._get_registered_text_files()[0])) == "성경_저장",
+    check("성경 저장 폴더 이름이 영문 'bible_passages'임",
+          os.path.basename(os.path.dirname(w._get_registered_text_files()[0])) == "bible_passages",
           w._get_registered_text_files()[0])
 
     # 절 번호만 보기 ↔ 내용 보기 전환 테스트

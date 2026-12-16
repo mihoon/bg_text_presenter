@@ -4901,25 +4901,25 @@ class MainWindow(QMainWindow):
         return ",".join(ranges[:2]) + f" 외 {len(nums)}절"
 
     def _bible_passages_dir(self) -> str:
-        """추가한 성경 .txt 파일을 저장할 폴더 (실행 파일 옆 '성경_저장' 폴더).
+        """추가한 성경 .txt 파일을 저장할 폴더 (실행 파일 옆 'bible_passages' 폴더).
 
         테스트 환경(BGPT_SETTINGS_DIR)에서는 임시 설정 폴더 아래에 두고,
         실행 파일 폴더에 쓰기 권한이 없으면 AppData 설정 폴더로 자동 대체한다.
         """
         if os.environ.get("BGPT_SETTINGS_DIR"):
-            folder = os.path.join(self._settings_dir, "성경_저장")
+            folder = os.path.join(self._settings_dir, "bible_passages")
             os.makedirs(folder, exist_ok=True)
             return folder
         if getattr(sys, "frozen", False):
             base = os.path.dirname(os.path.abspath(sys.executable))
         else:
             base = os.path.dirname(os.path.abspath(__file__))
-        folder = os.path.join(base, "성경_저장")
+        folder = os.path.join(base, "bible_passages")
         try:
             os.makedirs(folder, exist_ok=True)
             return folder
         except OSError:
-            fallback = os.path.join(self._settings_dir, "성경_저장")
+            fallback = os.path.join(self._settings_dir, "bible_passages")
             os.makedirs(fallback, exist_ok=True)
             return fallback
 

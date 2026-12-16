@@ -85,27 +85,43 @@ def book_name_for(book_num: int, lang: str = "ko") -> str:
 def user_bibles_dir(settings_dir: str = None) -> str:
     """사용자가 추가한 성경 XML 파일을 저장할 폴더.
 
-    실행 파일(또는 스크립트) 옆 'bibles' 폴더를 우선 사용하고,
-    테스트 환경(BGPT_SETTINGS_DIR)이나 쓰기 권한이 없는 경우 settings_dir/bibles 를 사용한다.
+    기본 역본(개역개정, NIV, RCPV 등)이 실제로 들어 있는 bibles 폴더에 함께 저장한다.
+    (테스트 환경 BGPT_SETTINGS_DIR 에서는 임시 설정 폴더 아래를 사용하며,
+    쓰기 권한이 없으면 settings_dir/bibles 로 대체한다.)
     """
     if settings_dir and os.environ.get("BGPT_SETTINGS_DIR"):
         folder = os.path.join(settings_dir, "bibles")
         os.makedirs(folder, exist_ok=True)
         return folder
+    # 기본 역본 XML 파일이 실제로 위치한 폴더를 우선 찾는다 (exe 에서는 _internal/bibles)
+    candidates = []
+    for _name, fpath in discover_bible_files(settings_dir=settings_dir):
+        d = os.path.dirname(os.path.abspath(fpath))
+        if d not in candidates:
+            candidates.append(d)
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(os.path.join(meipass, "bibles"))
     if getattr(sys, "frozen", False):
-        base = os.path.dirname(os.path.abspath(sys.executable))
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "bibles"))
     else:
-        base = os.path.dirname(os.path.abspath(__file__))
-    folder = os.path.join(base, "bibles")
-    try:
-        os.makedirs(folder, exist_ok=True)
-        return folder
-    except OSError:
-        if settings_dir:
-            fallback = os.path.join(settings_dir, "bibles")
-            os.makedirs(fallback, exist_ok=True)
-            return fallback
-        raise
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bibles"))
+    for folder in candidates:
+        try:
+            os.makedirs(folder, exist_ok=True)
+            # 실제로 쓰기 가능한지 확인
+            probe = os.path.join(folder, ".write_test")
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("")
+            os.remove(probe)
+            return folder
+        except OSError:
+            continue
+    if settings_dir:
+        fallback = os.path.join(settings_dir, "bibles")
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+    raise OSError("성경 폴더에 쓸 수 없습니다.")
 
 
 def validate_bible_xml(file_path: str) -> tuple:
