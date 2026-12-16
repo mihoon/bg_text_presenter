@@ -15,7 +15,10 @@ from PySide6.QtWidgets import QApplication, QTextEdit
 
 from text_engine import has_style_tags, parse_styled_runs, strip_style_tags, preview_of
 from presenter_window import TextStyle, draw_text_overlay
-from main_window import InlineStyleToolbar, _clear_editor_inline_tags
+from main_window import (
+    InlineStyleToolbar, _clear_editor_inline_tags,
+    load_styled_text_into_editor, export_styled_text_from_editor,
+)
 
 FAILURES = []
 
@@ -92,30 +95,54 @@ def main():
     h_big = ink_height("[size=96]가나다[/size]")
     check("부분 큰 글씨가 실제로 더 크게 그려짐", h_big > h_small * 1.5, f"{h_small} vs {h_big}")
 
-    print("\n3) 편집기 도구 모음 (드래그 선택 → 색상/크기 연속 적용 → 해제)")
+    print("\n3) 편집기 위지윅(WYSIWYG) 도구 모음 (드래그 선택 → 색상/크기 버튼 클릭 → 저장/불러오기 → 해제)")
     ed = QTextEdit()
     ed.setPlainText("하나님은 사랑이시라")
-    bar = InlineStyleToolbar(ed, lang="ko", default_size=72)
+    bar = InlineStyleToolbar(ed, lang="ko", default_size=72, base_size_getter=lambda: 48)
     cur = ed.textCursor()
     cur.setPosition(5)
     cur.setPosition(7, cur.MoveMode.KeepAnchor)  # "사랑"
     ed.setTextCursor(cur)
 
-    bar.apply_color("#FFD700")
-    check("색상 태그 감싸기", ed.toPlainText() == "하나님은 [color=#FFD700]사랑[/color]이시라",
-          repr(ed.toPlainText()))
-    # 방금 감싼 범위가 유지되어 바로 크기 적용 가능
-    bar.apply_size(80)
-    check("연속 크기 태그 감싸기",
-          ed.toPlainText() == "하나님은 [size=80][color=#FFD700]사랑[/color][/size]이시라",
-          repr(ed.toPlainText()))
-    # 다른 색상으로 다시 바꾸면 color 태그가 중복 중첩되지 않음
-    bar.apply_color("#FF5252")
-    check("색상 변경 시 중복 태그 방지",
-          ed.toPlainText() == "하나님은 [color=#FF5252][size=80]사랑[/size][/color]이시라",
-          repr(ed.toPlainText()))
+    # 프리셋 색상 버튼 클릭
+    bar._preset_btns[0][0].click()
+    check("편집창에 태그 명령어가 보이지 않음", ed.toPlainText() == "하나님은 사랑이시라", repr(ed.toPlainText()))
+    check("내보내기 시 색상 태그 생성",
+          export_styled_text_from_editor(ed) == "하나님은 [color=#FFD700]사랑[/color]이시라",
+          repr(export_styled_text_from_editor(ed)))
+
+    # 크기 스핀박스 변경 후 실제 '적용' 버튼 클릭 (clicked(bool) 버그 방지 검증!)
+    bar.spin_size.setValue(80)
+    bar.btn_size_apply.click()
+    exported = export_styled_text_from_editor(ed)
+    check("적용 버튼 클릭 시 크기 80pt 반영",
+          exported == "하나님은 [color=#FFD700][size=80]사랑[/size][/color]이시라",
+          repr(exported))
+
+    # 실제 편집창 글자 서식(색상 & 크기)이 시각적으로 바뀌었는지 확인
+    check_cur = ed.textCursor()
+    check_cur.setPosition(6)  # "사랑" 내부
+    fmt_styled = check_cur.charFormat()
+    check_cur.setPosition(1)  # "하나님은" 내부
+    fmt_plain = check_cur.charFormat()
+    check("편집창에서 실제 노란색으로 보임", fmt_styled.foreground().color() == QColor("#FFD700"),
+          fmt_styled.foreground().color().name())
+    check("편집창에서 실제 글자 크기가 더 크게 보임",
+          fmt_styled.fontPointSize() > fmt_plain.fontPointSize(),
+          f"{fmt_styled.fontPointSize()} vs {fmt_plain.fontPointSize()}")
+
+    # 불러오기 왕복(round-trip) 테스트
+    ed2 = QTextEdit()
+    load_styled_text_into_editor(ed2, exported, editor_base_pt=16.0, presenter_base_pt=48.0)
+    check("불러오기 후에도 편집창에 태그가 보이지 않음", ed2.toPlainText() == "하나님은 사랑이시라", repr(ed2.toPlainText()))
+    check("불러오기 → 내보내기 왕복 일치", export_styled_text_from_editor(ed2) == exported,
+          repr(export_styled_text_from_editor(ed2)))
+
+    # 서식 지우기
     _clear_editor_inline_tags(ed)
-    check("서식 지우기", ed.toPlainText() == "하나님은 사랑이시라", repr(ed.toPlainText()))
+    check("서식 지우기 후 순수 텍스트로 복원",
+          export_styled_text_from_editor(ed) == "하나님은 사랑이시라",
+          repr(export_styled_text_from_editor(ed)))
 
     print()
     if FAILURES:

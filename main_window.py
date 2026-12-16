@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt, QSize, QThreadPool, QSettings, Slot, QRect, QRect
 from PySide6.QtCore import QFileSystemWatcher
 from PySide6.QtGui import (
     QIcon, QPixmap, QImage, QColor, QPainter, QFont, QFontMetrics, QGuiApplication, QFontDatabase,
-    QPen, QBrush, QPainterPath, QCursor,
+    QPen, QBrush, QPainterPath, QCursor, QTextCharFormat, QTextFormat,
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter,
@@ -37,7 +37,7 @@ from thumbnail_utils import (
     scan_folder_images, image_has_transparency, is_video_file, image_is_readable,
     load_display_pixmap, forget_thumbnails, runtime_info,
 )
-from text_engine import load_text_file, join_paragraphs, split_paragraphs, strip_style_tags
+from text_engine import load_text_file, join_paragraphs, split_paragraphs, strip_style_tags, parse_styled_runs
 from music_player import MusicController, MUSIC_EXTS
 import image_notes
 import mix_bundle
@@ -342,13 +342,13 @@ TRANSLATIONS = {
         # --- 부분 텍스트 서식 (인라인 태그) ---
         "inline_style_label": "부분 서식:",
         "inline_color_btn": "🎨 색상…",
-        "inline_color_tip": "드래그로 선택한 글자만 다른 색으로 바꿉니다 ([color=#...]...[/color])",
+        "inline_color_tip": "드래그로 선택한 글자만 다른 색으로 바꿉니다",
         "inline_preset_tip": "선택한 글자에 {0} 색상을 적용합니다",
         "inline_size_label": "크기:",
         "inline_size_apply": "적용",
-        "inline_size_tip": "드래그로 선택한 글자만 이 크기(pt)로 바꿉니다 ([size=...]...[/size])",
+        "inline_size_tip": "드래그로 선택한 글자만 이 크기(pt)로 바꿉니다",
         "inline_clear_btn": "✕ 서식 지우기",
-        "inline_clear_tip": "선택한 글자(선택 없으면 전체)에서 부분 색상·크기 태그를 지웁니다",
+        "inline_clear_tip": "선택한 글자(선택 없으면 전체)의 부분 색상·크기를 원래대로 되돌립니다",
 
         # --- 본문 동영상 (라이브러리) ---
         "video_play": "▶ 재생",
@@ -705,13 +705,13 @@ TRANSLATIONS = {
         # --- inline text style ---
         "inline_style_label": "Selection style:",
         "inline_color_btn": "🎨 Color…",
-        "inline_color_tip": "Change color of the selected text only ([color=#...]...[/color])",
+        "inline_color_tip": "Change color of the selected text only",
         "inline_preset_tip": "Apply {0} color to the selected text",
         "inline_size_label": "Size:",
         "inline_size_apply": "Apply",
-        "inline_size_tip": "Change font size (pt) of the selected text only ([size=...]...[/size])",
-        "inline_clear_btn": "✕ Clear tags",
-        "inline_clear_tip": "Remove inline color/size tags from selection (or all text if nothing is selected)",
+        "inline_size_tip": "Change font size (pt) of the selected text only",
+        "inline_clear_btn": "✕ Clear style",
+        "inline_clear_tip": "Reset inline color/size on selection (or all text if nothing is selected)",
 
         # --- content video (library) ---
         "video_play": "▶ Play",
@@ -1425,68 +1425,205 @@ class PreviewWidget(QWidget):
         painter.end()
 
 
-import re as _re_inline
+PROP_INLINE_COLOR = int(QTextFormat.Property.UserProperty) + 1
+PROP_INLINE_SIZE = int(QTextFormat.Property.UserProperty) + 2
+_EDITOR_DEFAULT_FG = QColor("#f5f5f5")
 
-_INLINE_COLOR_TAG_RE = _re_inline.compile(r"\[(?:color=(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+)|/color)\]", _re_inline.IGNORECASE)
-_INLINE_SIZE_TAG_RE = _re_inline.compile(r"\[(?:size=\d+(?:\.\d+)?%?|/size)\]", _re_inline.IGNORECASE)
+
+def _inline_size_to_editor_pt(size_str: str, editor_base_pt: float, presenter_base_pt: float) -> float:
+    """송출용 크기 값('72' 또는 '150%')을 편집창에서 보기 좋은 비례 pt 크기로 변환한다."""
+    ed_base = max(10.0, float(editor_base_pt or 16.0))
+    pr_base = max(10.0, float(presenter_base_pt or 48.0))
+    if not size_str:
+        return ed_base
+    s = str(size_str).strip()
+    try:
+        if s.endswith("%"):
+            ratio = float(s[:-1]) / 100.0
+        else:
+            ratio = float(s) / pr_base
+    except ValueError:
+        return ed_base
+    return max(9.0, min(64.0, round(ed_base * ratio, 1)))
 
 
-def _wrap_editor_inline_tag(editor: QTextEdit, tag_name: str, value: str):
-    """QTextEdit에서 드래그 선택한 텍스트에 [color=...] 또는 [size=...] 태그를 감싼다."""
+def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
+                                 editor_base_pt: float = None, presenter_base_pt: float = 48.0):
+    """[color=...], [size=...] 태그가 담긴 텍스트를 편집창에 실제 색상·크기로 표시한다."""
+    if editor_base_pt is None:
+        ed_pt = editor.font().pointSize()
+        editor_base_pt = float(ed_pt if ed_pt > 0 else 16)
+    editor.blockSignals(True)
+    try:
+        editor.clear()
+        cursor = editor.textCursor()
+        runs = parse_styled_runs(raw_text or "")
+        for seg_text, color_str, size_spec in runs:
+            fmt = QTextCharFormat()
+            if color_str:
+                c = QColor(color_str)
+                if c.isValid():
+                    fmt.setForeground(c)
+                    fmt.setProperty(PROP_INLINE_COLOR, color_str)
+                else:
+                    fmt.setForeground(_EDITOR_DEFAULT_FG)
+                    fmt.setProperty(PROP_INLINE_COLOR, "")
+            else:
+                fmt.setForeground(_EDITOR_DEFAULT_FG)
+                fmt.setProperty(PROP_INLINE_COLOR, "")
+
+            if size_spec is not None:
+                kind, val = size_spec
+                size_str = f"{int(round(val * 100))}%" if kind == "pct" else str(int(round(val)))
+                fmt.setProperty(PROP_INLINE_SIZE, size_str)
+                fmt.setFontPointSize(_inline_size_to_editor_pt(size_str, editor_base_pt, presenter_base_pt))
+            else:
+                fmt.setProperty(PROP_INLINE_SIZE, "")
+                fmt.setFontPointSize(float(editor_base_pt))
+            cursor.insertText(seg_text, fmt)
+        cursor.movePosition(cursor.MoveOperation.Start)
+        editor.setTextCursor(cursor)
+    finally:
+        editor.blockSignals(False)
+
+
+def export_styled_text_from_editor(editor: QTextEdit) -> str:
+    """편집창의 실제 서식(색상·크기)을 [color=...], [size=...] 태그 텍스트로 변환한다.
+
+    서식이 전혀 없는 일반 글자는 태그 없이 순수 텍스트 그대로 반환한다.
+    """
+    doc = editor.document()
+    lines = []
+    block = doc.begin()
+    while block.isValid():
+        # 같은 줄의 인접 fragment 중 서식이 같은 것끼리 합친다
+        merged = []  # [(text, color_str, size_str)]
+        it = block.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.isValid():
+                txt = frag.text()
+                fmt = frag.charFormat()
+                col = str(fmt.property(PROP_INLINE_COLOR) or "").strip()
+                sz = str(fmt.property(PROP_INLINE_SIZE) or "").strip()
+                if merged and merged[-1][1] == col and merged[-1][2] == sz:
+                    merged[-1] = (merged[-1][0] + txt, col, sz)
+                else:
+                    merged.append((txt, col, sz))
+            it += 1
+        out = []
+        for txt, col, sz in merged:
+            if not txt:
+                continue
+            piece = txt
+            if sz:
+                piece = f"[size={sz}]{piece}[/size]"
+            if col:
+                piece = f"[color={col}]{piece}[/color]"
+            out.append(piece)
+        lines.append("".join(out))
+        block = block.next()
+    return "\n".join(lines)
+
+
+def refresh_editor_visual_sizes(editor: QTextEdit, editor_base_pt: float, presenter_base_pt: float = 48.0):
+    """편집창 기본 글자 크기가 바뀔 때, 부분 크기 서식이 있는 글자도 비례해서 다시 맞춘다."""
+    doc = editor.document()
+    saved_cursor = editor.textCursor()
+    editor.blockSignals(True)
+    try:
+        cur = editor.textCursor()
+        cur.beginEditBlock()
+        block = doc.begin()
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                frag = it.fragment()
+                if frag.isValid():
+                    sz = str(frag.charFormat().property(PROP_INLINE_SIZE) or "").strip()
+                    target_pt = _inline_size_to_editor_pt(sz, editor_base_pt, presenter_base_pt) if sz else float(editor_base_pt)
+                    cur.setPosition(frag.position())
+                    cur.setPosition(frag.position() + frag.length(), cur.MoveMode.KeepAnchor)
+                    fmt = QTextCharFormat()
+                    fmt.setFontPointSize(target_pt)
+                    cur.mergeCharFormat(fmt)
+                it += 1
+            block = block.next()
+        cur.endEditBlock()
+        editor.setTextCursor(saved_cursor)
+    finally:
+        editor.blockSignals(False)
+
+
+def _apply_editor_inline_color(editor: QTextEdit, hex_color: str):
+    """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 색상을 실제로 변경한다."""
+    c = QColor(hex_color)
+    if not c.isValid():
+        return
+    fmt = QTextCharFormat()
+    fmt.setForeground(c)
+    fmt.setProperty(PROP_INLINE_COLOR, hex_color)
     cursor = editor.textCursor()
-    selected = cursor.selectedText().replace("\u2029", "\n")
-    open_tag = f"[{tag_name}={value}]"
-    close_tag = f"[/{tag_name}]"
-    if selected:
-        # 같은 종류의 기존 태그가 겹치지 않게 정리한 뒤 새 태그로 감싼다
-        same_re = _INLINE_COLOR_TAG_RE if tag_name == "color" else _INLINE_SIZE_TAG_RE
-        cleaned = same_re.sub("", selected)
-        wrapped = f"{open_tag}{cleaned}{close_tag}"
-        start = cursor.selectionStart()
+    if cursor.hasSelection():
         cursor.beginEditBlock()
-        cursor.insertText(wrapped)
+        cursor.mergeCharFormat(fmt)
         cursor.endEditBlock()
-        # 방금 감싼 범위를 다시 선택해 두어 색상 + 크기를 연속으로 적용하기 쉽게 한다
-        cursor.setPosition(start)
-        cursor.setPosition(start + len(wrapped), cursor.MoveMode.KeepAnchor)
         editor.setTextCursor(cursor)
     else:
+        editor.mergeCurrentCharFormat(fmt)
+    editor.setFocus()
+
+
+def _apply_editor_inline_size(editor: QTextEdit, pt: int, presenter_base_pt: float = 48.0):
+    """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 크기를 실제로 변경한다."""
+    size_val = max(8, min(400, int(pt)))
+    ed_pt = editor.font().pointSize()
+    ed_base = float(ed_pt if ed_pt > 0 else 16)
+    visual_pt = _inline_size_to_editor_pt(str(size_val), ed_base, presenter_base_pt)
+
+    fmt = QTextCharFormat()
+    fmt.setFontPointSize(visual_pt)
+    fmt.setProperty(PROP_INLINE_SIZE, str(size_val))
+    cursor = editor.textCursor()
+    if cursor.hasSelection():
         cursor.beginEditBlock()
-        cursor.insertText(f"{open_tag}{close_tag}")
+        cursor.mergeCharFormat(fmt)
         cursor.endEditBlock()
-        cursor.setPosition(cursor.position() - len(close_tag))
         editor.setTextCursor(cursor)
+    else:
+        editor.mergeCurrentCharFormat(fmt)
     editor.setFocus()
 
 
 def _clear_editor_inline_tags(editor: QTextEdit):
-    """선택 영역(선택이 없으면 전체)에서 인라인 서식 태그를 제거한다 (Ctrl+Z 되돌리기 지원)."""
+    """선택 영역(선택이 없으면 전체)의 부분 색상·크기를 기본 서식으로 되돌린다 (Ctrl+Z 지원)."""
+    ed_pt = editor.font().pointSize()
+    ed_base = float(ed_pt if ed_pt > 0 else 16)
+    fmt = QTextCharFormat()
+    fmt.setForeground(_EDITOR_DEFAULT_FG)
+    fmt.setFontPointSize(ed_base)
+    fmt.setProperty(PROP_INLINE_COLOR, "")
+    fmt.setProperty(PROP_INLINE_SIZE, "")
+
     cursor = editor.textCursor()
     if cursor.hasSelection():
-        selected = cursor.selectedText().replace("\u2029", "\n")
-        cleaned = strip_style_tags(selected)
-        if cleaned != selected:
-            start = cursor.selectionStart()
-            cursor.beginEditBlock()
-            cursor.insertText(cleaned)
-            cursor.endEditBlock()
-            cursor.setPosition(start)
-            cursor.setPosition(start + len(cleaned), cursor.MoveMode.KeepAnchor)
-            editor.setTextCursor(cursor)
+        cursor.beginEditBlock()
+        cursor.mergeCharFormat(fmt)
+        cursor.endEditBlock()
+        editor.setTextCursor(cursor)
     else:
-        full = editor.toPlainText()
-        cleaned = strip_style_tags(full)
-        if cleaned != full:
-            cursor.select(cursor.SelectionType.Document)
-            cursor.beginEditBlock()
-            cursor.insertText(cleaned)
-            cursor.endEditBlock()
-            editor.setTextCursor(cursor)
+        cursor.select(cursor.SelectionType.Document)
+        cursor.beginEditBlock()
+        cursor.mergeCharFormat(fmt)
+        cursor.endEditBlock()
+        cursor.clearSelection()
+        editor.setTextCursor(cursor)
+        editor.setCurrentCharFormat(fmt)
     editor.setFocus()
 
 
 class InlineStyleToolbar(QWidget):
-    """텍스트 일부에만 색상·글씨 크기를 적용하는 인라인 서식 도구 모음"""
+    """텍스트 일부에만 색상·글씨 크기를 적용하는 위지윅(WYSIWYG) 서식 도구 모음"""
 
     PRESET_COLORS = (
         ("#FFD700", "노랑"),
@@ -1496,10 +1633,12 @@ class InlineStyleToolbar(QWidget):
         ("#FFFFFF", "흰색"),
     )
 
-    def __init__(self, editor: QTextEdit, lang: str = "ko", default_size: int = 72, parent=None):
+    def __init__(self, editor: QTextEdit, lang: str = "ko", default_size: int = 72,
+                 base_size_getter=None, parent=None):
         super().__init__(parent)
         self._editor = editor
         self._last_color = QColor("#FFD700")
+        self._base_size_getter = base_size_getter
         t = TRANSLATIONS.get(lang, TRANSLATIONS["ko"])
 
         row = QHBoxLayout(self)
@@ -1552,17 +1691,25 @@ class InlineStyleToolbar(QWidget):
         self.btn_size_apply = QPushButton(t["inline_size_apply"])
         self.btn_size_apply.setToolTip(t["inline_size_tip"])
         self.btn_size_apply.setStyleSheet(btn_style)
-        self.btn_size_apply.clicked.connect(self.apply_size)
+        self.btn_size_apply.clicked.connect(lambda _=False: self.apply_size())
         row.addWidget(self.btn_size_apply)
 
         row.addSpacing(6)
         self.btn_clear = QPushButton(t["inline_clear_btn"])
         self.btn_clear.setToolTip(t["inline_clear_tip"])
         self.btn_clear.setStyleSheet(btn_style)
-        self.btn_clear.clicked.connect(lambda: _clear_editor_inline_tags(self._editor))
+        self.btn_clear.clicked.connect(lambda _=False: _clear_editor_inline_tags(self._editor))
         row.addWidget(self.btn_clear)
 
         row.addStretch(1)
+
+    def _presenter_base_pt(self) -> float:
+        if callable(self._base_size_getter):
+            try:
+                return max(10.0, float(self._base_size_getter()))
+            except Exception:
+                pass
+        return 48.0
 
     def retranslate(self, lang: str):
         t = TRANSLATIONS.get(lang, TRANSLATIONS["ko"])
@@ -1585,11 +1732,11 @@ class InlineStyleToolbar(QWidget):
             self.apply_color(c.name().upper())
 
     def apply_color(self, hex_color: str):
-        _wrap_editor_inline_tag(self._editor, "color", hex_color)
+        _apply_editor_inline_color(self._editor, hex_color)
 
     def apply_size(self, pt: int = None):
-        size_val = self.spin_size.value() if pt is None else int(pt)
-        _wrap_editor_inline_tag(self._editor, "size", str(size_val))
+        size_val = self.spin_size.value() if (pt is None or isinstance(pt, bool)) else int(pt)
+        _apply_editor_inline_size(self._editor, size_val, presenter_base_pt=self._presenter_base_pt())
 
 
 class TextEditDialog(QDialog):
@@ -1635,16 +1782,25 @@ class TextEditDialog(QDialog):
         )
         f = QFont("Consolas" if "Consolas" in QFontDatabase.families() else "Malgun Gothic", 16)
         self.editor.setFont(f)
-        self.editor.setPlainText(self.current_para)
 
-        # 선택 텍스트 부분 서식(색상/크기) 도구 모음
+        # 선택 텍스트 부분 서식(색상/크기) 도구 모음 (위지윅 표시)
+        self._presenter_base_pt = 48.0
         default_size = 72
         if parent is not None and hasattr(parent, "size_spin"):
             try:
-                default_size = min(400, max(8, int(parent.size_spin.value()) + 16))
+                self._presenter_base_pt = max(10.0, float(parent.size_spin.value()))
+                default_size = min(400, max(8, int(self._presenter_base_pt) + 16))
             except Exception:
+                self._presenter_base_pt = 48.0
                 default_size = 72
-        self.inline_style_bar = InlineStyleToolbar(self.editor, lang=lang, default_size=default_size, parent=self)
+        load_styled_text_into_editor(
+            self.editor, self.current_para,
+            editor_base_pt=16.0, presenter_base_pt=self._presenter_base_pt,
+        )
+        self.inline_style_bar = InlineStyleToolbar(
+            self.editor, lang=lang, default_size=default_size,
+            base_size_getter=lambda: self._presenter_base_pt, parent=self,
+        )
         layout.addWidget(self.inline_style_bar)
         layout.addWidget(self.editor, 1)
 
@@ -1674,20 +1830,28 @@ class TextEditDialog(QDialog):
         layout.addLayout(btn_bar)
 
     def _on_mode_toggled(self):
+        ed_pt = float(self.spin_editor_font.value())
         if self.rad_current.isChecked():
-            self.editor.setPlainText(self.current_para)
+            load_styled_text_into_editor(
+                self.editor, self.current_para,
+                editor_base_pt=ed_pt, presenter_base_pt=self._presenter_base_pt,
+            )
         else:
-            self.editor.setPlainText(self.all_text)
+            load_styled_text_into_editor(
+                self.editor, self.all_text,
+                editor_base_pt=ed_pt, presenter_base_pt=self._presenter_base_pt,
+            )
 
     def _on_font_size_changed(self, size):
         f = self.editor.font()
         f.setPointSize(size)
         self.editor.setFont(f)
+        refresh_editor_visual_sizes(self.editor, float(size), self._presenter_base_pt)
 
     def get_result(self):
         return {
             "mode": "current" if self.rad_current.isChecked() else "all",
-            "text": self.editor.toPlainText()
+            "text": export_styled_text_from_editor(self.editor)
         }
 
 
@@ -3222,7 +3386,9 @@ class MainWindow(QMainWindow):
         self.txt_direct_input.textChanged.connect(self._on_direct_text_changed)
 
         self.direct_inline_style_bar = InlineStyleToolbar(
-            self.txt_direct_input, lang=self.current_lang, default_size=72, parent=self
+            self.txt_direct_input, lang=self.current_lang, default_size=72,
+            base_size_getter=lambda: self.size_spin.value() if hasattr(self, "size_spin") else 48,
+            parent=self,
         )
         direct_tab_layout.addWidget(self.direct_inline_style_bar)
         direct_tab_layout.addWidget(self.txt_direct_input, 1)
@@ -7350,17 +7516,19 @@ class MainWindow(QMainWindow):
             f = self.txt_direct_input.font()
             f.setPointSize(size)
             self.txt_direct_input.setFont(f)
+            base_pt = float(self.size_spin.value()) if hasattr(self, "size_spin") else 48.0
+            refresh_editor_visual_sizes(self.txt_direct_input, float(size), base_pt)
 
     def _on_direct_realtime_toggled(self, checked: bool):
         if checked:
-            text = self.txt_direct_input.toPlainText()
-            if text.strip():
+            text = export_styled_text_from_editor(self.txt_direct_input)
+            if strip_style_tags(text).strip():
                 self._broadcast_direct_text(text)
 
     def _on_direct_text_changed(self):
         if hasattr(self, "chk_direct_realtime") and self.chk_direct_realtime.isChecked():
-            text = self.txt_direct_input.toPlainText()
-            if text.strip():
+            text = export_styled_text_from_editor(self.txt_direct_input)
+            if strip_style_tags(text).strip():
                 self._broadcast_direct_text(text)
             else:
                 self._clear_text()
@@ -7374,8 +7542,8 @@ class MainWindow(QMainWindow):
 
     def _broadcast_direct_text(self, text: str = None):
         if text is None:
-            text = self.txt_direct_input.toPlainText().strip()
-        if not text:
+            text = export_styled_text_from_editor(self.txt_direct_input).strip()
+        if not strip_style_tags(text).strip():
             self._clear_text()
             self.statusBar().showMessage(self.t("msg_no_text"), 2000)
             return
@@ -7421,8 +7589,8 @@ class MainWindow(QMainWindow):
         self._update_status()
 
     def _convert_direct_text_to_paragraphs(self):
-        raw_text = self.txt_direct_input.toPlainText().strip()
-        if not raw_text:
+        raw_text = export_styled_text_from_editor(self.txt_direct_input).strip()
+        if not strip_style_tags(raw_text).strip():
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(self, self.t("notice"), self.t("msg_enter_text_first"))
             return
@@ -7448,8 +7616,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(self.t("msg_converted_paras", len(self.paragraphs)), 3000)
 
     def _save_direct_text_to_file(self):
-        raw_text = self.txt_direct_input.toPlainText()
-        if not raw_text.strip():
+        raw_text = export_styled_text_from_editor(self.txt_direct_input)
+        if not strip_style_tags(raw_text).strip():
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(self, self.t("notice"), self.t("msg_empty_text"))
             return
