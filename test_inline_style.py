@@ -304,6 +304,31 @@ def main():
           export_styled_text_from_editor(ed5) == "주의 말씀은 내 발에 등",
           repr(export_styled_text_from_editor(ed5)))
 
+    print("\n7) 선택 글자 부분 글꼴 변경 ([font=...])")
+    ed7 = QTextEdit()
+    ed7.setPlainText("여호와는 나의 목자시니")
+    bar7 = InlineStyleToolbar(ed7, lang="ko", default_size=72)
+    c7 = ed7.textCursor()
+    c7.setPosition(5)
+    c7.setPosition(7, c7.MoveMode.KeepAnchor)  # "나의"
+    ed7.setTextCursor(c7)
+    bar7.apply_font("Batang")
+    exp7 = export_styled_text_from_editor(ed7)
+    check("편집창에 [font=...] 태그가 보이지 않음",
+          ed7.toPlainText() == "여호와는 나의 목자시니", repr(ed7.toPlainText()))
+    check("부분 글꼴 내보내기 정확함",
+          exp7 == "여호와는 [font=Batang]나의[/font] 목자시니", repr(exp7))
+    check("strip_style_tags 가 [font=...] 도 깔끔히 제거",
+          strip_style_tags(exp7) == "여호와는 나의 목자시니", repr(strip_style_tags(exp7)))
+    ed8 = QTextEdit()
+    load_styled_text_into_editor(ed8, exp7)
+    check("부분 글꼴 불러오기 → 내보내기 왕복 일치",
+          export_styled_text_from_editor(ed8) == exp7, repr(export_styled_text_from_editor(ed8)))
+    bar7.btn_clear.click()
+    check("블록 선택 서식 지우기 시 부분 글꼴도 초기화",
+          export_styled_text_from_editor(ed7) == "여호와는 나의 목자시니",
+          repr(export_styled_text_from_editor(ed7)))
+
     print()
     if FAILURES:
         print(f"실패 {len(FAILURES)}건: {FAILURES}")

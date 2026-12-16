@@ -378,6 +378,8 @@ TRANSLATIONS = {
         "inline_bwidth_tip": "드래그로 선택한 글자의 테두리 두께(0 = 테두리 없음)를 따로 바꿉니다",
         "inline_bno_border_btn": "🚫 테두리 없음",
         "inline_bno_border_tip": "선택한 글자만 테두리를 없앱니다 (전체 테두리 설정은 유지)",
+        "inline_font_label": "글꼴:",
+        "inline_font_tip": "드래그로 선택한 글자의 글꼴만 따로 바꿉니다",
         "inline_align_left_tip": "커서가 있는 줄(또는 선택한 줄)을 왼쪽 정렬",
         "inline_align_center_tip": "커서가 있는 줄(또는 선택한 줄)을 가운데 정렬",
         "inline_align_right_tip": "커서가 있는 줄(또는 선택한 줄)을 오른쪽 정렬",
@@ -770,6 +772,8 @@ TRANSLATIONS = {
         "inline_bwidth_tip": "Change outline width of the selected text only (0 = no outline)",
         "inline_bno_border_btn": "🚫 No outline",
         "inline_bno_border_tip": "Remove outline on the selected text only (keeps global outline)",
+        "inline_font_label": "Font:",
+        "inline_font_tip": "Change font family of the selected text only",
         "inline_align_left_tip": "Align current/selected line(s) left",
         "inline_align_center_tip": "Align current/selected line(s) center",
         "inline_align_right_tip": "Align current/selected line(s) right",
@@ -1492,6 +1496,7 @@ PROP_INLINE_SIZE = int(QTextFormat.Property.UserProperty) + 2
 PROP_LINE_ALIGN = int(QTextFormat.Property.UserProperty) + 3
 PROP_INLINE_BCOLOR = int(QTextFormat.Property.UserProperty) + 4
 PROP_INLINE_BWIDTH = int(QTextFormat.Property.UserProperty) + 5
+PROP_INLINE_FONT = int(QTextFormat.Property.UserProperty) + 6
 _EDITOR_DEFAULT_FG = QColor("#f5f5f5")
 
 
@@ -1561,7 +1566,7 @@ def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
             cursor.setBlockFormat(bfmt)
 
             runs = parse_rich_runs(clean_line)
-            for seg_text, color_str, size_spec, bcolor_str, bwidth_val in runs:
+            for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family in runs:
                 fmt = QTextCharFormat()
                 if color_str:
                     c = QColor(color_str)
@@ -1589,6 +1594,11 @@ def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
                 fmt.setProperty(PROP_INLINE_BCOLOR, bc_clean)
                 fmt.setProperty(PROP_INLINE_BWIDTH, bw_clean)
                 fmt.setTextOutline(_editor_outline_pen(bc_clean, bw_clean))
+
+                ff_clean = (font_family or "").strip()
+                fmt.setProperty(PROP_INLINE_FONT, ff_clean)
+                if ff_clean:
+                    fmt.setFontFamilies([ff_clean])
                 cursor.insertText(seg_text, fmt)
         cursor.movePosition(cursor.MoveOperation.Start)
         editor.setTextCursor(cursor)
@@ -1606,7 +1616,7 @@ def export_styled_text_from_editor(editor: QTextEdit) -> str:
     block = doc.begin()
     while block.isValid():
         # 같은 줄의 인접 fragment 중 서식이 같은 것끼리 합친다
-        merged = []  # [(text, color_str, size_str, bcolor_str, bwidth_str)]
+        merged = []  # [(text, color_str, size_str, bcolor_str, bwidth_str, font_str)]
         it = block.begin()
         while not it.atEnd():
             frag = it.fragment()
@@ -1617,17 +1627,20 @@ def export_styled_text_from_editor(editor: QTextEdit) -> str:
                 sz = str(fmt.property(PROP_INLINE_SIZE) or "").strip()
                 bcol = str(fmt.property(PROP_INLINE_BCOLOR) or "").strip()
                 bw = str(fmt.property(PROP_INLINE_BWIDTH) or "").strip()
-                key = (col, sz, bcol, bw)
+                ff = str(fmt.property(PROP_INLINE_FONT) or "").strip()
+                key = (col, sz, bcol, bw, ff)
                 if merged and merged[-1][1:] == key:
                     merged[-1] = (merged[-1][0] + txt, *key)
                 else:
                     merged.append((txt, *key))
             it += 1
         out = []
-        for txt, col, sz, bcol, bw in merged:
+        for txt, col, sz, bcol, bw, ff in merged:
             if not txt:
                 continue
             piece = txt
+            if ff:
+                piece = f"[font={ff}]{piece}[/font]"
             if bw:
                 piece = f"[bwidth={bw}]{piece}[/bwidth]"
             if bcol:
@@ -1783,6 +1796,26 @@ def _apply_editor_inline_bwidth(editor: QTextEdit, width_px: int, clear_color_if
         editor.setFocus()
 
 
+def _apply_editor_inline_font(editor: QTextEdit, font_family: str, refocus_editor: bool = True):
+    """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 글꼴을 실제로 변경한다."""
+    ff = (font_family or "").strip()
+    if not ff:
+        return
+    fmt = QTextCharFormat()
+    fmt.setFontFamilies([ff])
+    fmt.setProperty(PROP_INLINE_FONT, ff)
+    cursor = editor.textCursor()
+    if cursor.hasSelection():
+        cursor.beginEditBlock()
+        cursor.mergeCharFormat(fmt)
+        cursor.endEditBlock()
+        editor.setTextCursor(cursor)
+    else:
+        editor.mergeCurrentCharFormat(fmt)
+    if refocus_editor:
+        editor.setFocus()
+
+
 def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center"):
     """선택 영역(블록을 씌운 부분)이 있으면 그 부분만, 선택이 없으면 슬라이드 전체의 서식을 초기화한다 (Ctrl+Z 지원)."""
     ed_pt = editor.font().pointSize()
@@ -1790,10 +1823,12 @@ def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center")
     fmt = QTextCharFormat()
     fmt.setForeground(_EDITOR_DEFAULT_FG)
     fmt.setFontPointSize(ed_base)
+    fmt.setFontFamilies([editor.font().family()])
     fmt.setProperty(PROP_INLINE_COLOR, "")
     fmt.setProperty(PROP_INLINE_SIZE, "")
     fmt.setProperty(PROP_INLINE_BCOLOR, "")
     fmt.setProperty(PROP_INLINE_BWIDTH, "")
+    fmt.setProperty(PROP_INLINE_FONT, "")
     fmt.setTextOutline(QPen(Qt.PenStyle.NoPen))
 
     bfmt = QTextBlockFormat()
@@ -2044,6 +2079,19 @@ class InlineStyleToolbar(QWidget):
         self.btn_bno_border.clicked.connect(lambda _=False: self.apply_no_border())
         row2.addWidget(self.btn_bno_border)
 
+        row2.addSpacing(8)
+        self.lbl_font = QLabel(t["inline_font_label"])
+        self.lbl_font.setStyleSheet("color: #bbbbbb; font-size: 12px;")
+        row2.addWidget(self.lbl_font)
+
+        self.combo_inline_font = LazyFontComboBox()
+        self.combo_inline_font.setMinimumWidth(130)
+        self.combo_inline_font.setMaximumWidth(180)
+        self.combo_inline_font.setToolTip(t["inline_font_tip"])
+        self.combo_inline_font.set_family(editor.font().family() or "Malgun Gothic")
+        self.combo_inline_font.currentFontChanged.connect(self._on_inline_font_changed)
+        row2.addWidget(self.combo_inline_font)
+
         row2.addStretch(1)
         outer.addLayout(row2)
 
@@ -2091,9 +2139,11 @@ class InlineStyleToolbar(QWidget):
         self.spin_bwidth.setToolTip(t["inline_bwidth_tip"])
         self.btn_bno_border.setText(t["inline_bno_border_btn"])
         self.btn_bno_border.setToolTip(t["inline_bno_border_tip"])
+        self.lbl_font.setText(t["inline_font_label"])
+        self.combo_inline_font.setToolTip(t["inline_font_tip"])
 
     def _sync_spins_from_cursor(self):
-        """현재 선택한 글자의 크기·테두리 두께를 숫자 입력칸에 표시한다 (신호 재발생 방지)."""
+        """현재 선택한 글자의 크기·테두리 두께·글꼴을 입력칸에 표시한다 (신호 재발생 방지)."""
         cur = self._editor.textCursor()
         fmt = cur.charFormat()
         sz_str = str(fmt.property(PROP_INLINE_SIZE) or "").strip()
@@ -2118,6 +2168,19 @@ class InlineStyleToolbar(QWidget):
                 self.spin_bwidth.blockSignals(False)
             except ValueError:
                 pass
+        ff_str = str(fmt.property(PROP_INLINE_FONT) or "").strip()
+        if ff_str:
+            self.combo_inline_font.blockSignals(True)
+            self.combo_inline_font.set_family(ff_str)
+            self.combo_inline_font.blockSignals(False)
+
+    def _on_inline_font_changed(self, font: QFont):
+        family = font.family().strip() if font is not None else ""
+        if family:
+            _apply_editor_inline_font(self._editor, family, refocus_editor=False)
+
+    def apply_font(self, font_family: str):
+        _apply_editor_inline_font(self._editor, font_family)
 
     def _on_spin_size_changed(self, value: int):
         _apply_editor_inline_size(
@@ -2471,7 +2534,7 @@ class ParagraphCardDelegate(QStyledItemDelegate):
             # 토큰화 (공백 vs 비공백 단어)
             tokens = []
             cur_word = []
-            for seg_text, color_str, size_spec, bcolor_str, bwidth_val in runs:
+            for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family in runs:
                 if not seg_text:
                     continue
                 c = QColor(color_str) if color_str else default_color
@@ -2480,6 +2543,8 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                 bc = QColor(bcolor_str) if (bcolor_str and QColor(bcolor_str).isValid()) else None
                 bw = float(bwidth_val) if bwidth_val is not None else (2.0 if bc is not None else 0.0)
                 f = QFont(base_font)
+                if font_family:
+                    f.setFamily(font_family)
                 if size_spec is not None:
                     kind, val = size_spec
                     ratio = val if kind == "pct" else (val / pr_base)
@@ -5442,6 +5507,19 @@ class MainWindow(QMainWindow):
         self.btn_bno_border.setStyleSheet(btn_style)
         self.btn_bno_border.clicked.connect(lambda _=False: self.apply_no_border())
         row2.addWidget(self.btn_bno_border)
+
+        row2.addSpacing(8)
+        self.lbl_font = QLabel(t["inline_font_label"])
+        self.lbl_font.setStyleSheet("color: #bbbbbb; font-size: 12px;")
+        row2.addWidget(self.lbl_font)
+
+        self.combo_inline_font = LazyFontComboBox()
+        self.combo_inline_font.setMinimumWidth(130)
+        self.combo_inline_font.setMaximumWidth(180)
+        self.combo_inline_font.setToolTip(t["inline_font_tip"])
+        self.combo_inline_font.set_family(editor.font().family() or "Malgun Gothic")
+        self.combo_inline_font.currentFontChanged.connect(self._on_inline_font_changed)
+        row2.addWidget(self.combo_inline_font)
 
         row2.addStretch(1)
         outer.addLayout(row2)

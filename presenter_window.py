@@ -124,7 +124,7 @@ def _resolve_run_color(color_str, default_color: QColor) -> QColor:
     return default_color
 
 
-def _resolve_run_font(style: TextStyle, size_spec, scale: float) -> QFont:
+def _resolve_run_font(style: TextStyle, size_spec, scale: float, font_family: str = None) -> QFont:
     base_pt = max(4.0, float(style.size))
     if size_spec is None:
         pt = base_pt * scale
@@ -134,7 +134,7 @@ def _resolve_run_font(style: TextStyle, size_spec, scale: float) -> QFont:
             pt = base_pt * val * scale
         else:
             pt = val * scale
-    f = QFont(style.font_family)
+    f = QFont(font_family if font_family else style.font_family)
     f.setPointSize(max(4, int(round(pt))))
     return f
 
@@ -166,7 +166,7 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
         eff_align = line_align or default_halign
         runs = parse_rich_runs(clean_line)
         spans = []
-        for seg_text, color_str, size_spec, bcolor_str, bwidth_val in runs:
+        for seg_text, color_str, size_spec, bcolor_str, bwidth_val, font_family in runs:
             if not seg_text:
                 continue
             color = _resolve_run_color(color_str, style.color)
@@ -180,7 +180,7 @@ def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int
                 bwidth = float(max(1, style.border_width or 3)) * 2.0
             else:
                 bwidth = default_bwidth
-            font = _resolve_run_font(style, size_spec, scale)
+            font = _resolve_run_font(style, size_spec, scale, font_family=font_family)
             fm = QFontMetrics(font)
             spans.append((seg_text, font, fm, color, bcolor, bwidth))
         hard_lines.append((eff_align, spans))
