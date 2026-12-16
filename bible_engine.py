@@ -64,6 +64,36 @@ BOOKS_CEB = (
     "Judas", "Pinadayag",
 )
 
+BOOKS_KO_SHORT = (
+    "창", "출", "레", "민", "신", "수", "삿", "룻", "삼상", "삼하",
+    "왕상", "왕하", "대상", "대하", "스", "느", "에", "욥", "시", "잠",
+    "전", "아", "사", "렘", "애", "겔", "단", "호", "욜", "암",
+    "옵", "욘", "미", "나", "합", "습", "학", "슥", "말",
+    "마", "막", "눅", "요", "행", "롬", "고전", "고후", "갈", "엡",
+    "빌", "골", "살전", "살후", "딤전", "딤후", "딛", "몬", "히", "약",
+    "벧전", "벧후", "요일", "요이", "요삼", "유", "계",
+)
+
+BOOKS_EN_SHORT = (
+    "Gen", "Exo", "Lev", "Num", "Deu", "Jos", "Jdg", "Rut", "1Sa", "2Sa",
+    "1Ki", "2Ki", "1Ch", "2Ch", "Ezr", "Neh", "Est", "Job", "Psa", "Pro",
+    "Ecc", "Son", "Isa", "Jer", "Lam", "Eze", "Dan", "Hos", "Joe", "Amo",
+    "Oba", "Jon", "Mic", "Nah", "Hab", "Zep", "Hag", "Zec", "Mal",
+    "Mat", "Mar", "Luk", "Joh", "Act", "Rom", "1Co", "2Co", "Gal", "Eph",
+    "Phi", "Col", "1Th", "2Th", "1Ti", "2Ti", "Tit", "Phm", "Heb", "Jam",
+    "1Pe", "2Pe", "1Jn", "2Jn", "3Jn", "Jud", "Rev",
+)
+
+BOOKS_CEB_SHORT = (
+    "Gen", "Exo", "Lev", "Num", "Deu", "Jos", "Mag", "Rut", "1Sa", "2Sa",
+    "1Ha", "2Ha", "1Cr", "2Cr", "Esd", "Neh", "Est", "Job", "Sal", "Pan",
+    "Ecc", "Awi", "Isa", "Jer", "Pag", "Eze", "Dan", "Ose", "Joe", "Amo",
+    "Abd", "Jon", "Miq", "Nah", "Hab", "Sof", "Hag", "Zac", "Mal",
+    "Mat", "Mar", "Luc", "Jua", "Buh", "Rom", "1Co", "2Co", "Gal", "Efe",
+    "Fil", "Col", "1Te", "2Te", "1Ti", "2Ti", "Tit", "Flm", "Heb", "San",
+    "1Pe", "2Pe", "1Ju", "2Ju", "3Ju", "Jud", "Pin",
+)
+
 
 def _detect_lang(display_name: str, translation_attr: str) -> str:
     combined = f"{display_name} {translation_attr}".lower()
@@ -80,6 +110,15 @@ def book_name_for(book_num: int, lang: str = "ko") -> str:
     if 0 <= idx < len(table):
         return table[idx]
     return f"Book {book_num}"
+
+
+def book_short_name_for(book_num: int, lang: str = "ko") -> str:
+    """성경 66권의 단축 이름(창, 출, ... 계 / Gen, Exo, ... Rev)을 반환한다."""
+    idx = int(book_num) - 1
+    table = BOOKS_KO_SHORT if lang == "ko" else (BOOKS_CEB_SHORT if lang == "ceb" else BOOKS_EN_SHORT)
+    if 0 <= idx < len(table):
+        return table[idx]
+    return str(book_num)
 
 
 def user_bibles_dir(settings_dir: str = None) -> str:

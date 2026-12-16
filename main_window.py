@@ -264,6 +264,8 @@ TRANSLATIONS = {
         "bible_add_xml_filter": "성경 XML 파일 (*.xml);;모든 파일 (*.*)",
         "bible_add_xml_done": "📖 성경 역본 추가 완료: {0}",
         "bible_add_xml_invalid": "성경 XML 형식이 올바르지 않습니다:\n{0}",
+        "bible_books_grid_btn": "66권",
+        "bible_books_grid_tip": "성경 66권 단축어(창·출·레…계)를 한 화면에서 보고 바로 선택합니다",
         "edit_mode_toggle": "✏️ 편집 모드 켜기",
         "edit_mode_off": "✏️ 편집 모드 끄기",
         "rad_edit_current_short": "현재 문단",
@@ -666,6 +668,8 @@ TRANSLATIONS = {
         "bible_add_xml_filter": "Bible XML Files (*.xml);;All Files (*.*)",
         "bible_add_xml_done": "📖 Added Bible translation: {0}",
         "bible_add_xml_invalid": "Invalid Bible XML file:\n{0}",
+        "bible_books_grid_btn": "66",
+        "bible_books_grid_tip": "View all 66 Bible books as short abbreviations on one screen",
         "edit_mode_toggle": "✏️ Edit Mode",
         "edit_mode_off": "✏️ Exit Edit Mode",
         "rad_edit_current_short": "Current Para",
@@ -3445,6 +3449,9 @@ class MainWindow(QMainWindow):
                 self.btn_bible_num_only.setToolTip(self.t("bible_num_only_tip"))
             if hasattr(self, "btn_bible_add_xml"):
                 self.btn_bible_add_xml.setToolTip(self.t("bible_add_xml_tip"))
+            if hasattr(self, "btn_bible_books_grid"):
+                self.btn_bible_books_grid.setText(self.t("bible_books_grid_btn"))
+                self.btn_bible_books_grid.setToolTip(self.t("bible_books_grid_tip"))
             self.btn_bible_send.setText(self.t("bible_send_btn"))
             self.btn_bible_send.setToolTip(self.t("bible_send_tip"))
             self.list_bible_verses.setToolTip(self.t("bible_verse_tip"))
@@ -4517,9 +4524,20 @@ class MainWindow(QMainWindow):
 
         self.combo_bible_book = QComboBox()
         self.combo_bible_book.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.combo_bible_book.setMinimumWidth(84)
+        self.combo_bible_book.setMinimumWidth(72)
         self.combo_bible_book.currentIndexChanged.connect(self._on_bible_book_changed)
         bible_row1.addWidget(self.combo_bible_book, 3)
+
+        self.btn_bible_books_grid = QPushButton(self.t("bible_books_grid_btn"))
+        self.btn_bible_books_grid.setCheckable(True)
+        self.btn_bible_books_grid.setToolTip(self.t("bible_books_grid_tip"))
+        self.btn_bible_books_grid.setStyleSheet(
+            "QPushButton { background-color: #3e3e42; color: #dddddd; font-size: 11px; padding: 3px 6px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #4e4e52; }"
+            "QPushButton:checked { background-color: #007acc; color: white; font-weight: bold; }"
+        )
+        self.btn_bible_books_grid.toggled.connect(self._on_bible_books_grid_toggled)
+        bible_row1.addWidget(self.btn_bible_books_grid)
         bible_layout.addLayout(bible_row1)
 
         # 2줄: 장 + 장 전체 선택 + 송출
@@ -4572,7 +4590,29 @@ class MainWindow(QMainWindow):
         self.list_bible_verses.setMinimumHeight(90)
         self.list_bible_verses.itemDoubleClicked.connect(self._on_bible_verse_double_clicked)
         self._apply_bible_verse_list_style()
-        bible_layout.addWidget(self.list_bible_verses, 1)
+
+        # 66권 단축어 격자 (구약/신약 색 구분, 한 번 클릭하면 해당 권 선택 후 절 목록으로 복귀)
+        self.list_bible_books_grid = QListWidget()
+        self.list_bible_books_grid.setViewMode(QListWidget.ViewMode.IconMode)
+        self.list_bible_books_grid.setFlow(QListWidget.Flow.LeftToRight)
+        self.list_bible_books_grid.setWrapping(True)
+        self.list_bible_books_grid.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.list_bible_books_grid.setMovement(QListWidget.Movement.Static)
+        self.list_bible_books_grid.setSpacing(2)
+        self.list_bible_books_grid.setUniformItemSizes(True)
+        self.list_bible_books_grid.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_bible_books_grid.setStyleSheet(
+            "QListWidget { background-color: #1a1a1a; color: #f0f0f0; border: 1px solid #333337; border-radius: 4px; font-size: 11px; }"
+            "QListWidget::item { border: 1px solid #3e3e42; border-radius: 4px; padding: 0px; margin: 0px; }"
+            "QListWidget::item:hover { border-color: #00bcd4; }"
+            "QListWidget::item:selected { background-color: #007acc; border-color: #66b2ff; color: white; font-weight: bold; }"
+        )
+        self.list_bible_books_grid.itemClicked.connect(self._on_bible_book_grid_clicked)
+
+        self.bible_body_stack = QStackedWidget()
+        self.bible_body_stack.addWidget(self.list_bible_verses)       # index 0: 절 목록
+        self.bible_body_stack.addWidget(self.list_bible_books_grid)   # index 1: 66권 단축어 격자
+        bible_layout.addWidget(self.bible_body_stack, 1)
 
         # --- 텍스트 스타일 (컴팩트 1줄 배치) ---
         self.grp_style = QGroupBox("🎨 글자 스타일")
@@ -4913,7 +4953,50 @@ class MainWindow(QMainWindow):
                 sel_idx = i
         self.combo_bible_book.setCurrentIndex(sel_idx)
         self.combo_bible_book.blockSignals(False)
+        self._populate_bible_books_grid(bible, books, active_book=self.combo_bible_book.currentData())
         self._populate_bible_chapters(preserve_chapter=prev_chap)
+
+    def _populate_bible_books_grid(self, bible, books: list, active_book: int = 1):
+        """성경 66권을 단축어(창, 출, ... 계 / Gen, Exo, ... Rev) 격자로 채운다 (구약/신약 색 구분)."""
+        if not hasattr(self, "list_bible_books_grid"):
+            return
+        self.list_bible_books_grid.blockSignals(True)
+        self.list_bible_books_grid.clear()
+        tile_w = 34 if bible.lang == "ko" else 38
+        ot_bg = QBrush(QColor("#2c2a26"))   # 구약: 따뜻한 다크 톤
+        nt_bg = QBrush(QColor("#1f2d3d"))   # 신약: 푸른 다크 톤
+        for bnum, bname in books:
+            short = bible_engine.book_short_name_for(bnum, bible.lang)
+            item = QListWidgetItem(short)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item.setSizeHint(QSize(tile_w, 24))
+            item.setData(Qt.ItemDataRole.UserRole, int(bnum))
+            item.setToolTip(bname)
+            item.setBackground(ot_bg if bnum <= 39 else nt_bg)
+            self.list_bible_books_grid.addItem(item)
+            if bnum == active_book:
+                item.setSelected(True)
+        self.list_bible_books_grid.blockSignals(False)
+
+    def _on_bible_books_grid_toggled(self, checked: bool):
+        if hasattr(self, "bible_body_stack"):
+            self.bible_body_stack.setCurrentIndex(1 if checked else 0)
+            if checked:
+                # 현재 선택된 권 강조
+                cur_bnum = self.combo_bible_book.currentData()
+                for i in range(self.list_bible_books_grid.count()):
+                    it = self.list_bible_books_grid.item(i)
+                    it.setSelected(it.data(Qt.ItemDataRole.UserRole) == cur_bnum)
+
+    def _on_bible_book_grid_clicked(self, item: QListWidgetItem):
+        bnum = item.data(Qt.ItemDataRole.UserRole)
+        if not bnum:
+            return
+        idx = self.combo_bible_book.findData(bnum)
+        if idx >= 0:
+            self.combo_bible_book.setCurrentIndex(idx)
+        # 권을 고르면 바로 절 목록 화면으로 복귀
+        self.btn_bible_books_grid.setChecked(False)
 
     def _on_bible_book_changed(self, _index: int = 0):
         self._populate_bible_chapters(preserve_chapter=1)

@@ -160,6 +160,27 @@ def main():
     check("PPT 모드에서 성경 추가 시 열려 있던 PPT 화면이 유지됨",
           w.current_source_type == "folder" and w.media_source_kind == "pptx")
 
+    # 66권 단축어 격자 보기 테스트
+    w.current_source_type = "text"
+    w._update_side_panel_mode()
+    kor_idx = w.combo_bible_version.findData("개역개정")
+    w.combo_bible_version.setCurrentIndex(kor_idx)
+    w.btn_bible_books_grid.click()
+    check("66권 버튼 클릭 시 66권 단축어 격자 화면으로 전환됨",
+          w.bible_body_stack.currentIndex() == 1 and w.list_bible_books_grid.count() == 66)
+    check("단축어 표시 확인 (창, 요, 계)",
+          w.list_bible_books_grid.item(0).text() == "창"
+          and w.list_bible_books_grid.item(42).text() == "요"
+          and w.list_bible_books_grid.item(65).text() == "계",
+          f"{w.list_bible_books_grid.item(0).text()}, {w.list_bible_books_grid.item(42).text()}, {w.list_bible_books_grid.item(65).text()}")
+    # '요'(요한복음, 43번째 = index 42) 클릭 시 드롭다운이 요한복음으로 바뀌고 절 목록으로 자동 복귀
+    w._on_bible_book_grid_clicked(w.list_bible_books_grid.item(42))
+    check("단축어 클릭 시 해당 권(요한복음) 선택 + 절 목록 자동 복귀",
+          w.combo_bible_book.currentText() == "요한복음"
+          and w.bible_body_stack.currentIndex() == 0
+          and not w.btn_bible_books_grid.isChecked(),
+          f"book={w.combo_bible_book.currentText()}, stack={w.bible_body_stack.currentIndex()}")
+
     w.close()
     print()
     if FAILURES:
