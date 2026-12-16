@@ -259,6 +259,11 @@ TRANSLATIONS = {
         "bible_no_files": "(성경 XML 없음)",
         "bible_chapter_fmt": "{0}장",
         "bible_status_loaded": "📖 '{0}'을(를) 왼쪽 목록에 추가했습니다 ({1}절)",
+        "bible_add_xml_tip": "다른 성경 역본 XML 파일 추가…",
+        "bible_add_xml_dialog": "성경 역본 XML 파일 선택",
+        "bible_add_xml_filter": "성경 XML 파일 (*.xml);;모든 파일 (*.*)",
+        "bible_add_xml_done": "📖 성경 역본 추가 완료: {0}",
+        "bible_add_xml_invalid": "성경 XML 형식이 올바르지 않습니다:\n{0}",
         "edit_mode_toggle": "✏️ 편집 모드 켜기",
         "edit_mode_off": "✏️ 편집 모드 끄기",
         "rad_edit_current_short": "현재 문단",
@@ -653,6 +658,11 @@ TRANSLATIONS = {
         "bible_no_files": "(No Bible XML)",
         "bible_chapter_fmt": "Ch. {0}",
         "bible_status_loaded": "📖 Added '{0}' to library ({1} verses)",
+        "bible_add_xml_tip": "Add another Bible translation XML file…",
+        "bible_add_xml_dialog": "Select Bible Translation XML File",
+        "bible_add_xml_filter": "Bible XML Files (*.xml);;All Files (*.*)",
+        "bible_add_xml_done": "📖 Added Bible translation: {0}",
+        "bible_add_xml_invalid": "Invalid Bible XML file:\n{0}",
         "edit_mode_toggle": "✏️ Edit Mode",
         "edit_mode_off": "✏️ Exit Edit Mode",
         "rad_edit_current_short": "Current Para",
@@ -3313,6 +3323,8 @@ class MainWindow(QMainWindow):
             if hasattr(self, "btn_bible_num_only"):
                 self.btn_bible_num_only.setText(self.t("bible_num_only_btn"))
                 self.btn_bible_num_only.setToolTip(self.t("bible_num_only_tip"))
+            if hasattr(self, "btn_bible_add_xml"):
+                self.btn_bible_add_xml.setToolTip(self.t("bible_add_xml_tip"))
             self.btn_bible_send.setText(self.t("bible_send_btn"))
             self.btn_bible_send.setToolTip(self.t("bible_send_tip"))
             self.list_bible_verses.setToolTip(self.t("bible_verse_tip"))
@@ -4362,14 +4374,24 @@ class MainWindow(QMainWindow):
         bible_layout.setContentsMargins(6, 6, 6, 6)
         bible_layout.setSpacing(5)
 
-        # 1줄: 역본 + 성경 66권
+        # 1줄: 역본 + 역본 XML 추가(+) + 성경 66권
         bible_row1 = QHBoxLayout()
         bible_row1.setSpacing(4)
         self.combo_bible_version = QComboBox()
         self.combo_bible_version.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.combo_bible_version.setMinimumWidth(68)
+        self.combo_bible_version.setMinimumWidth(64)
         self.combo_bible_version.currentIndexChanged.connect(self._on_bible_version_changed)
         bible_row1.addWidget(self.combo_bible_version, 2)
+
+        self.btn_bible_add_xml = QPushButton("+")
+        self.btn_bible_add_xml.setFixedSize(24, 24)
+        self.btn_bible_add_xml.setToolTip(self.t("bible_add_xml_tip"))
+        self.btn_bible_add_xml.setStyleSheet(
+            "QPushButton { background-color: #3e3e42; color: white; font-size: 14px; font-weight: bold; padding: 0px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #007acc; }"
+        )
+        self.btn_bible_add_xml.clicked.connect(self._add_bible_xml_files)
+        bible_row1.addWidget(self.btn_bible_add_xml)
 
         self.combo_bible_book = QComboBox()
         self.combo_bible_book.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -4656,10 +4678,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 성경 송출 (역본 -> 66권 -> 장 -> 절 Ctrl/Shift 다중 선택 / 장 전체 -> 한 절씩 송출)
     # ------------------------------------------------------------------
-    def _init_bible_panel(self):
+    def _init_bible_panel(self, select_version: str = None):
         """bibles/ 폴더의 성경 XML 역본을 불러와 콤보박스를 채운다."""
         self._bible_cache = {}  # {name: BibleTranslation}
-        files = bible_engine.discover_bible_files()
+        files = bible_engine.discover_bible_files(settings_dir=getattr(self, "_settings_dir", None))
         self.combo_bible_version.blockSignals(True)
         self.combo_bible_version.clear()
         if not files:
@@ -4671,9 +4693,18 @@ class MainWindow(QMainWindow):
             self.btn_bible_send.setEnabled(False)
             self.combo_bible_version.blockSignals(False)
             return
-        for name, path in files:
+        self.combo_bible_version.setEnabled(True)
+        self.combo_bible_book.setEnabled(True)
+        self.combo_bible_chapter.setEnabled(True)
+        self.btn_bible_all.setEnabled(True)
+        self.btn_bible_send.setEnabled(True)
+        sel_idx = 0
+        for i, (name, path) in enumerate(files):
             self._bible_cache[name] = bible_engine.BibleTranslation(name, path)
             self.combo_bible_version.addItem(name, name)
+            if select_version and name == select_version:
+                sel_idx = i
+        self.combo_bible_version.setCurrentIndex(sel_idx)
         self.combo_bible_version.blockSignals(False)
         try:
             saved_num = self.settings.value("bible/num_only", False)
@@ -4685,7 +4716,43 @@ class MainWindow(QMainWindow):
         self.btn_bible_num_only.setChecked(is_num)
         self.btn_bible_num_only.blockSignals(False)
         self._apply_bible_verse_list_style()
-        self._on_bible_version_changed(0)
+        self._on_bible_version_changed(sel_idx)
+
+    def _add_bible_xml_files(self):
+        """사용자가 선택한 다른 성경 역본 XML 파일을 bibles 폴더에 복사해 역본 목록에 추가한다."""
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, self.t("bible_add_xml_dialog"), "", self.t("bible_add_xml_filter")
+        )
+        if not paths:
+            return
+        added, errors = self._import_bible_xml_paths(paths)
+        if errors:
+            QMessageBox.warning(self, self.t("bible_group"), self.t("bible_add_xml_invalid", "\n".join(errors)))
+        if added:
+            self.statusBar().showMessage(self.t("bible_add_xml_done", ", ".join(added)), 4000)
+
+    def _import_bible_xml_paths(self, paths: list) -> tuple:
+        """성경 XML 파일 목록을 검증·복사하고 역본 콤보박스를 새로 고친다. (added_names, error_msgs) 반환."""
+        import shutil
+        dest_dir = bible_engine.user_bibles_dir(settings_dir=getattr(self, "_settings_dir", None))
+        added = []
+        errors = []
+        for src in paths:
+            ok, msg = bible_engine.validate_bible_xml(src)
+            if not ok:
+                errors.append(f"{os.path.basename(src)}: {msg}")
+                continue
+            fname = os.path.basename(src)
+            dst = os.path.join(dest_dir, fname)
+            try:
+                if os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(dst)):
+                    shutil.copy2(src, dst)
+                added.append(os.path.splitext(fname)[0])
+            except Exception as e:
+                errors.append(f"{fname}: {e}")
+        if added:
+            self._init_bible_panel(select_version=added[-1])
+        return added, errors
 
     def _current_bible(self):
         key = self.combo_bible_version.currentData()

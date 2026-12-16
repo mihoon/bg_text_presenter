@@ -121,6 +121,26 @@ def main():
           len(w.list_bible_verses.selectedItems()) == 3,
           str(len(w.list_bible_verses.selectedItems())))
 
+    # 다른 성경 역본 XML 추가 테스트
+    sample_xml = os.path.join(_TMP, "쉬운성경.xml")
+    with open(sample_xml, "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>'
+                '<bible translation="Korean Easy Bible">'
+                '<testament name="Old"><book number="1"><chapter number="1">'
+                '<verse number="1">태초에 하나님께서 하늘과 땅을 창조하셨습니다.</verse>'
+                '</chapter></book></testament></bible>')
+    bad_xml = os.path.join(_TMP, "잘못된파일.xml")
+    with open(bad_xml, "w", encoding="utf-8") as f:
+        f.write("<not_a_bible><item>hello</item></not_a_bible>")
+    added, errors = w._import_bible_xml_paths([sample_xml, bad_xml])
+    check("유효한 성경 XML 역본 추가 성공", added == ["쉬운성경"], str(added))
+    check("잘못된 XML 파일은 오류로 걸러냄", len(errors) == 1, str(errors))
+    check("추가된 역본이 자동 선택됨", w.combo_bible_version.currentData() == "쉬운성경",
+          str(w.combo_bible_version.currentData()))
+    check("추가된 역본의 절 본문이 바로 표시됨",
+          w.list_bible_verses.count() == 1 and "하늘과 땅을 창조하셨습니다" in w.list_bible_verses.item(0).text(),
+          w.list_bible_verses.item(0).text() if w.list_bible_verses.count() else "")
+
     w.close()
     print()
     if FAILURES:

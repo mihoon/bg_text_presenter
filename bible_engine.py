@@ -82,18 +82,67 @@ def book_name_for(book_num: int, lang: str = "ko") -> str:
     return f"Book {book_num}"
 
 
-def bible_search_dirs(base_dir: str = None) -> list:
-    """성경 XML 파일을 찾을 폴더 목록 (개발 폴더 / PyInstaller _MEIPASS / exe 옆 bibles)."""
+def user_bibles_dir(settings_dir: str = None) -> str:
+    """사용자가 추가한 성경 XML 파일을 저장할 폴더.
+
+    실행 파일(또는 스크립트) 옆 'bibles' 폴더를 우선 사용하고,
+    테스트 환경(BGPT_SETTINGS_DIR)이나 쓰기 권한이 없는 경우 settings_dir/bibles 를 사용한다.
+    """
+    if settings_dir and os.environ.get("BGPT_SETTINGS_DIR"):
+        folder = os.path.join(settings_dir, "bibles")
+        os.makedirs(folder, exist_ok=True)
+        return folder
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    folder = os.path.join(base, "bibles")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        return folder
+    except OSError:
+        if settings_dir:
+            fallback = os.path.join(settings_dir, "bibles")
+            os.makedirs(fallback, exist_ok=True)
+            return fallback
+        raise
+
+
+def validate_bible_xml(file_path: str) -> tuple:
+    """선택한 파일이 지원하는 성경 XML 형식인지 확인한다.
+
+    반환: (is_valid: bool, message: str)
+    """
+    if not file_path or not os.path.exists(file_path):
+        return False, "파일을 찾을 수 없습니다."
+    try:
+        tree = ET.parse(file_path)
+        root = tree.getroot()
+    except Exception as e:
+        return False, f"XML 형식을 읽지 못했습니다: {e}"
+    books = list(root.iter("book"))
+    if not books:
+        return False, "성경 <book> 항목이 없는 XML 파일입니다."
+    has_verse = any(v.text and v.text.strip() for b in books[:3] for v in b.iter("verse"))
+    if not has_verse:
+        return False, "성경 <verse> 본문이 없는 XML 파일입니다."
+    return True, root.attrib.get("translation", os.path.splitext(os.path.basename(file_path))[0])
+
+
+def bible_search_dirs(base_dir: str = None, settings_dir: str = None) -> list:
+    """성경 XML 파일을 찾을 폴더 목록 (사용자 추가 폴더 / 개발 폴더 / PyInstaller _MEIPASS / exe 옆 bibles)."""
     dirs = []
+    if settings_dir:
+        dirs.append(os.path.join(settings_dir, "bibles"))
     if base_dir:
         dirs.append(os.path.join(base_dir, "bibles"))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    dirs.append(os.path.join(exe_dir, "bibles"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    dirs.append(os.path.join(here, "bibles"))
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         dirs.append(os.path.join(meipass, "bibles"))
-    here = os.path.dirname(os.path.abspath(__file__))
-    dirs.append(os.path.join(here, "bibles"))
-    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-    dirs.append(os.path.join(exe_dir, "bibles"))
     seen = set()
     result = []
     for d in dirs:
@@ -104,10 +153,10 @@ def bible_search_dirs(base_dir: str = None) -> list:
     return result
 
 
-def discover_bible_files(base_dir: str = None) -> list:
+def discover_bible_files(base_dir: str = None, settings_dir: str = None) -> list:
     """사용 가능한 성경 역본 목록 [(표시 이름, 파일 경로), ...] 을 반환한다."""
     found = {}
-    for folder in bible_search_dirs(base_dir):
+    for folder in bible_search_dirs(base_dir=base_dir, settings_dir=settings_dir):
         try:
             for entry in os.listdir(folder):
                 if entry.lower().endswith(".xml"):
