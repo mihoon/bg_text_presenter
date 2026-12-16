@@ -1685,6 +1685,32 @@ def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center")
     editor.setFocus()
 
 
+def _make_align_icon(align: str) -> QIcon:
+    """일관된 벡터 스타일의 가로 정렬(좌/가운데/우) 아이콘을 생성한다."""
+    size = 18
+    dpr = 2
+    pm = QPixmap(size * dpr, size * dpr)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#f0f0f0"))
+    bar_widths = (14.0, 9.0, 14.0, 10.0)
+    ys = (2.5, 6.2, 9.9, 13.6)
+    h = 1.9
+    for w, y in zip(bar_widths, ys):
+        if align == "left":
+            x = 2.0
+        elif align == "right":
+            x = size - 2.0 - w
+        else:
+            x = (size - w) / 2.0
+        p.drawRoundedRect(QRectF(x, y, w, h), 0.9, 0.9)
+    p.end()
+    return QIcon(pm)
+
+
 class InlineStyleToolbar(QWidget):
     """텍스트 일부에만 색상·글씨 크기를 적용하는 위지윅(WYSIWYG) 서식 도구 모음"""
 
@@ -1747,8 +1773,7 @@ class InlineStyleToolbar(QWidget):
         self.spin_size = QSpinBox()
         self.spin_size.setRange(8, 400)
         self.spin_size.setValue(max(8, min(400, int(default_size))))
-        self.spin_size.setSuffix(" pt")
-        self.spin_size.setFixedWidth(78)
+        self.spin_size.setFixedWidth(64)
         self.spin_size.setToolTip(t["inline_size_tip"])
         row.addWidget(self.spin_size)
 
@@ -1760,11 +1785,17 @@ class InlineStyleToolbar(QWidget):
 
         row.addSpacing(8)
         self._align_btns = {}
-        for key, symbol in (("left", "⬅"), ("center", "⬌"), ("right", "➡")):
-            abtn = QPushButton(symbol)
-            abtn.setFixedWidth(30)
+        align_btn_style = (
+            "QPushButton { background-color: #3e3e42; padding: 3px 5px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #505056; }"
+        )
+        for key in ("left", "center", "right"):
+            abtn = QPushButton("")
+            abtn.setIcon(_make_align_icon(key))
+            abtn.setIconSize(QSize(16, 16))
+            abtn.setFixedSize(30, 26)
             abtn.setToolTip(t[f"inline_align_{key}_tip"])
-            abtn.setStyleSheet(btn_style)
+            abtn.setStyleSheet(align_btn_style)
             abtn.clicked.connect(lambda _=False, k=key: self.apply_line_align(k))
             row.addWidget(abtn)
             self._align_btns[key] = abtn
@@ -2107,13 +2138,182 @@ class ParagraphCardDelegate(QStyledItemDelegate):
     _MIX_BADGES = {"text": ("📄", "#7fd1ff"), "slide": ("📊", "#ffb454"), "wait": ("⏳", "#ffb454"),
                    "image": ("🖼", "#8ce99a"), "video": ("🎬", "#ff9ecf")}
 
+    @staticmethod
+    def _draw_card_styled_text(painter: QPainter, rect: QRect, raw_text: str,
+                               base_font: QFont, presenter_base_pt: float,
+                               default_halign: str, default_color: QColor):
+        """슬라이드 카드 내부에 부분 색상·비례 크기·줄별/전역 가로 정렬을 그대로 미리 그려 준다."""
+        if rect.width() <= 4 or rect.height() <= 4:
+            return
+        card_pt = float(base_font.pointSize() if base_font.pointSize() > 0 else 13)
+        pr_base = max(10.0, float(presenter_base_pt or 48.0))
+        base_fm = QFontMetrics(base_font)
+        max_w = max(20, rect.width())
+
+        wrapped_lines = []  # [(align, [(text, font, fm, color), ...])]
+        for raw_line in (raw_text or "").split("\n"):
+            line_align, clean_line = split_line_align(raw_line)
+            eff_align = line_align or default_halign
+            runs = parse_styled_runs(clean_line)
+            if not runs:
+                wrapped_lines.append((eff_align, []))
+                continue
+
+            # 토큰화 (공백 vs 비공백 단어)
+            tokens = []
+            cur_word = []
+            for seg_text, color_str, size_spec in runs:
+                if not seg_text:
+                    continue
+                c = QColor(color_str) if color_str else default_color
+                if not c.isValid():
+                    c = default_color
+                f = QFont(base_font)
+                if size_spec is not None:
+                    kind, val = size_spec
+                    ratio = val if kind == "pct" else (val / pr_base)
+                    pt = max(7, min(36, int(round(card_pt * ratio))))
+                    f.setPointSize(pt)
+                fm = QFontMetrics(f)
+                i = 0
+                n = len(seg_text)
+                while i < n:
+                    if seg_text[i] == " ":
+                        if cur_word:
+                            tokens.append(("word", cur_word))
+                            cur_word = []
+                        j = i
+                        while j < n and seg_text[j] == " ":
+                            j += 1
+                        tokens.append(("space", [(seg_text[i:j], f, fm, c)]))
+                        i = j
+                    else:
+                        j = i
+                        while j < n and seg_text[j] != " ":
+                            j += 1
+                        cur_word.append((seg_text[i:j], f, fm, c))
+                        i = j
+            if cur_word:
+                tokens.append(("word", cur_word))
+
+            def _sw(sp):
+                return sum(m.horizontalAdvance(t) for t, _, m, _ in sp)
+
+            cur_line = []
+            cur_w = 0
+            pend = []
+            pend_w = 0
+            for kind, spans in tokens:
+                if kind == "space":
+                    if cur_line:
+                        pend.extend(spans)
+                        pend_w += _sw(spans)
+                    continue
+                ww = _sw(spans)
+                if ww > max_w:
+                    if cur_line:
+                        wrapped_lines.append((eff_align, cur_line))
+                        cur_line, cur_w = [], 0
+                    pend, pend_w = [], 0
+                    for st, sf, sfm, sc in spans:
+                        for ch in st:
+                            cw = sfm.horizontalAdvance(ch)
+                            if cur_line and cur_w + cw > max_w:
+                                wrapped_lines.append((eff_align, cur_line))
+                                cur_line = [(ch, sf, sfm, sc)]
+                                cur_w = cw
+                            else:
+                                cur_line.append((ch, sf, sfm, sc))
+                                cur_w += cw
+                    continue
+                if not cur_line:
+                    cur_line, cur_w = list(spans), ww
+                    pend, pend_w = [], 0
+                elif cur_w + pend_w + ww <= max_w:
+                    cur_line.extend(pend)
+                    cur_line.extend(spans)
+                    cur_w += pend_w + ww
+                    pend, pend_w = [], 0
+                else:
+                    wrapped_lines.append((eff_align, cur_line))
+                    cur_line, cur_w = list(spans), ww
+                    pend, pend_w = [], 0
+            wrapped_lines.append((eff_align, cur_line))
+
+        metrics = []
+        total_h = 0
+        for eff_align, spans in wrapped_lines:
+            if not spans:
+                lh = base_fm.lineSpacing()
+                metrics.append((eff_align, [], 0, base_fm.ascent(), lh))
+            else:
+                lw = sum(m.horizontalAdvance(t) for t, _, m, _ in spans)
+                asc = max(m.ascent() for _, _, m, _ in spans)
+                lh = max(m.lineSpacing() for _, _, m, _ in spans)
+                metrics.append((eff_align, spans, lw, asc, lh))
+            total_h += lh
+
+        y = rect.top() if total_h > rect.height() else rect.top() + (rect.height() - total_h) / 2.0
+        painter.save()
+        painter.setClipRect(rect)
+        for eff_align, spans, lw, asc, lh in metrics:
+            if spans:
+                if eff_align == "left":
+                    x = float(rect.left())
+                elif eff_align == "right":
+                    x = max(float(rect.left()), float(rect.right() + 1) - float(lw))
+                else:
+                    x = float(rect.left()) + max(0.0, (rect.width() - float(lw)) / 2.0)
+                baseline = y + asc
+                cx = x
+                for st, sf, sfm, sc in spans:
+                    painter.setFont(sf)
+                    painter.setPen(sc)
+                    painter.drawText(QPointF(cx, baseline), st)
+                    cx += sfm.horizontalAdvance(st)
+            y += lh
+        painter.restore()
+
+    def _paint_text_card(self, painter: QPainter, option, raw_text: str):
+        """텍스트 문단 슬라이드 카드: 배경/선택 테두리 + 부분 색상·크기·정렬 미리보기"""
+        owner = self._owner
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(option.rect).adjusted(1, 1, -1, -1)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selected:
+            painter.setPen(QPen(QColor("#007acc"), 2))
+            painter.setBrush(QColor("#0c3b5e"))
+        elif hover:
+            painter.setPen(QPen(QColor("#00bcd4"), 1))
+            painter.setBrush(QColor("#333333"))
+        else:
+            painter.setPen(QPen(QColor("#3e3e42"), 1))
+            painter.setBrush(QColor("#262626"))
+        painter.drawRoundedRect(rect, 6, 6)
+
+        inner = option.rect.adjusted(10, 8, -10, -8)
+        default_halign = getattr(owner, "_text_halign", "center")
+        presenter_base_pt = owner.size_spin.value() if hasattr(owner, "size_spin") else 48
+        default_color = QColor("#ffffff") if selected else QColor("#f0f0f0")
+        self._draw_card_styled_text(
+            painter, inner, raw_text, option.font, presenter_base_pt, default_halign, default_color,
+        )
+        painter.restore()
+
     def _paint_mix_card(self, painter: QPainter, option, index):
         """묶음 카드: 종류마다 모양은 다르지만 크기는 같게 (끌어 섞기 쉽게)"""
         kind = index.data(USER_ROLE_KIND) or ""
         caption = index.data(USER_ROLE_CAPTION) or ""
         if kind in ("text", "wait"):
-            self._paint_media_card(painter, option, index, title=caption,
-                                   body_text=str(index.data(Qt.ItemDataRole.DisplayRole) or ""))
+            body = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+            if kind == "text":
+                idx = index.data(USER_ROLE_INDEX)
+                entries = getattr(self._owner, "mix_entries", [])
+                if isinstance(idx, int) and 0 <= idx < len(entries):
+                    body = entries[idx].title
+            self._paint_media_card(painter, option, index, title=caption, body_text=body)
         else:
             self._paint_media_card(painter, option, index, title=caption)
         glyph, color = self._MIX_BADGES.get(kind, ("•", "#cccccc"))
@@ -2167,19 +2367,14 @@ class ParagraphCardDelegate(QStyledItemDelegate):
                          max(1, inner.height() - title_h - self.MEDIA_TITLE_GAP))
         icon = index.data(Qt.ItemDataRole.DecorationRole)
         if body_text is not None:
-            # 글 카드: 그림 칸 자리에 글을 줄바꿈해 넣는다 (넘치면 잘린다)
+            # 글 카드: 그림 칸 자리에 글을 줄바꿈해 넣는다 (부분 색상·크기·정렬 반영)
             inner_text = img_rect.adjusted(6, 26, -6, -4)     # 위쪽은 종류 표시(📄) 자리
-            painter.setFont(option.font)
-            painter.setPen(QColor("#f0f0f0"))
-            flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
-            need = QFontMetrics(option.font).boundingRect(inner_text, flags, body_text).height()
-            if need > inner_text.height():
-                # 다 들어가지 않으면 첫 줄부터 보이게 (가운데 맞춤이면 위아래가 함께 잘린다)
-                flags = int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap)
-            painter.save()
-            painter.setClipRect(inner_text)
-            painter.drawText(inner_text, flags, body_text)
-            painter.restore()
+            default_halign = getattr(self._owner, "_text_halign", "center")
+            presenter_base_pt = self._owner.size_spin.value() if hasattr(self._owner, "size_spin") else 48
+            self._draw_card_styled_text(
+                painter, inner_text, body_text, option.font,
+                presenter_base_pt, default_halign, QColor("#f0f0f0"),
+            )
             icon = None
         if isinstance(icon, QIcon) and not icon.isNull():
             pix = icon.pixmap(img_rect.size())
@@ -2209,8 +2404,16 @@ class ParagraphCardDelegate(QStyledItemDelegate):
         if getattr(owner, "current_source_type", "text") == "mix":
             self._paint_mix_card(painter, option, index)
             return
-        super().paint(painter, option, index)
         idx = index.data(USER_ROLE_INDEX)
+        is_text_slide = (
+            getattr(owner, "current_source_type", "text") == "text"
+            and isinstance(idx, int)
+            and 0 <= idx < len(getattr(owner, "paragraphs", []))
+        )
+        if is_text_slide:
+            self._paint_text_card(painter, option, owner.paragraphs[idx])
+        else:
+            super().paint(painter, option, index)
         if not owner._card_buttons_enabled() or idx is None or idx < 0:
             return
         hover = getattr(owner, "_card_hover", None)
@@ -8779,8 +8982,10 @@ class MainWindow(QMainWindow):
         self.presenter.set_text_style(style)
         self.preview.set_style(style)
         self._save_style(style)
-        # 스타일(글꼴/크기/색상/테두리)이 바뀌면 썸네일도 다시 그림
+        # 스타일(글꼴/크기/색상/테두리/가로정렬)이 바뀌면 배경 썸네일과 문단 카드 미리보기도 즉시 갱신
         self._rebuild_thumb_grid()
+        if hasattr(self, "list_paragraphs"):
+            self.list_paragraphs.viewport().update()
 
     def _pick_text_color(self):
         color = QColorDialog.getColor(self._text_color_hex, self, self.t("dialog_select_text_color"))

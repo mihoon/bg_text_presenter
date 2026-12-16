@@ -18,6 +18,7 @@ from presenter_window import TextStyle, draw_text_overlay
 from main_window import (
     InlineStyleToolbar, _clear_editor_inline_tags,
     load_styled_text_into_editor, export_styled_text_from_editor,
+    ParagraphCardDelegate,
 )
 
 FAILURES = []
@@ -197,6 +198,31 @@ def main():
           export_styled_text_from_editor(ed4) == exp3, repr(export_styled_text_from_editor(ed4)))
     check("strip_style_tags 가 [align=...] 도 깔끔히 제거",
           strip_style_tags(exp3) == "첫째 줄\n둘째 줄\n셋째 줄", repr(strip_style_tags(exp3)))
+
+    print("\n5) 도구 모음 UI 및 슬라이드 카드 미리보기 렌더링")
+    check("크기 입력칸에 'pt' 접미사 없음", bar3.spin_size.suffix() == "", repr(bar3.spin_size.suffix()))
+    check("좌/가운데/우 정렬 버튼에 일관된 벡터 아이콘 설정됨",
+          all(not bar3._align_btns[k].icon().isNull() and bar3._align_btns[k].text() == ""
+              for k in ("left", "center", "right")))
+
+    # 슬라이드 카드 미리보기(ParagraphCardDelegate._draw_card_styled_text) 색상 + 정렬 검증
+    card_img = QImage(320, 140, QImage.Format.Format_ARGB32)
+    card_img.fill(QColor("#262626"))
+    cp = QPainter(card_img)
+    ParagraphCardDelegate._draw_card_styled_text(
+        cp, QRect(10, 10, 300, 120),
+        "[align=left][color=#FFD700]노란 왼쪽[/color]",
+        ed3.font(), 48.0, "center", QColor("#f0f0f0"),
+    )
+    cp.end()
+    check("슬라이드 카드 미리보기에 부분 노란색 반영", has_color_near(card_img, QColor("#FFD700")))
+    yellow_xs = [x for x in range(0, card_img.width(), 2)
+                 if any(abs(card_img.pixelColor(x, y).red() - 255) < 40
+                        and abs(card_img.pixelColor(x, y).green() - 215) < 40
+                        and card_img.pixelColor(x, y).blue() < 60
+                        for y in range(0, card_img.height(), 2))]
+    check("슬라이드 카드 미리보기에 왼쪽 정렬 반영", bool(yellow_xs) and min(yellow_xs) < 40,
+          f"min_x={min(yellow_xs) if yellow_xs else None}")
 
     print()
     if FAILURES:
