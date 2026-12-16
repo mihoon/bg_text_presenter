@@ -141,6 +141,25 @@ def main():
           w.list_bible_verses.count() == 1 and "하늘과 땅을 창조하셨습니다" in w.list_bible_verses.item(0).text(),
           w.list_bible_verses.item(0).text() if w.list_bible_verses.count() else "")
 
+    # PPT 모드에서도 성경 송출 탭으로 전환해 성경을 추가할 수 있는지 검증
+    w.current_source_type = "folder"
+    w.media_source_kind = "pptx"
+    w._update_side_panel_mode()
+    check("PPT 모드 진입 시 우측 탭 바가 표시되고 슬라이드 노트 탭이 선택됨",
+          w.side_tabs.currentIndex() == 1 and not w.side_tabs.tabBar().isHidden())
+    w.side_tabs.setCurrentIndex(0)
+    w._update_side_panel_mode()
+    check("PPT 모드에서 성경 탭으로 전환하면 강제로 노트로 되돌아가지 않음",
+          w.side_tabs.currentIndex() == 0)
+    before_cnt = len(w._get_registered_text_files())
+    w.list_bible_verses.clearSelection()
+    w.list_bible_verses.item(0).setSelected(True)
+    w._bible_send_selected()
+    check("PPT 모드에서도 성경을 왼쪽 목록에 추가 가능",
+          len(w._get_registered_text_files()) == before_cnt + 1)
+    check("PPT 모드에서 성경 추가 시 열려 있던 PPT 화면이 유지됨",
+          w.current_source_type == "folder" and w.media_source_kind == "pptx")
+
     w.close()
     print()
     if FAILURES:

@@ -3436,6 +3436,8 @@ class MainWindow(QMainWindow):
         # 우측 성경 송출 및 스타일 패널
         if hasattr(self, "grp_bible"):
             self.grp_bible.setTitle(self.t("bible_group"))
+            if hasattr(self, "side_tabs"):
+                self.side_tabs.setTabText(0, self.t("bible_group"))
             self.btn_bible_all.setText(self.t("bible_all_chapter"))
             self.btn_bible_all.setToolTip(self.t("bible_all_chapter_tip"))
             if hasattr(self, "btn_bible_num_only"):
@@ -3465,6 +3467,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "grp_notes"):
             images = self._is_image_folder_mode()
             self.grp_notes.setTitle(self.t("image_notes_group" if images else "notes_group"))
+            if hasattr(self, "side_tabs"):
+                self.side_tabs.setTabText(1, self.t("image_notes_group" if images else "notes_group"))
             self.lbl_notes_font.setText(self.t("notes_font_size"))
             self.txt_slide_notes.setPlaceholderText(self.t("image_notes_empty" if images else "notes_empty"))
             self.btn_image_note_edit.setText(self.t("btn_image_note_edit"))
@@ -4701,13 +4705,11 @@ class MainWindow(QMainWindow):
         self.bible_style_splitter.setStretchFactor(0, 1)
         self.bible_style_splitter.setStretchFactor(1, 0)
         self.bible_style_splitter.setSizes([260, 185])
-        layout.addWidget(self.bible_style_splitter, 1)
 
         self._init_bible_panel()
 
-        # --- 슬라이드 노트 (PPT 모드에서 편집/스타일 대신 표시) ---
+        # --- 슬라이드 노트 (PPT/사진 모드에서 성경 송출과 탭으로 전환) ---
         self.grp_notes = QGroupBox(self.t("notes_group"))
-        self.grp_notes.setVisible(False)
         notes_layout = QVBoxLayout(self.grp_notes)
         notes_layout.setContentsMargins(6, 6, 6, 6)
         notes_layout.setSpacing(6)
@@ -4750,35 +4752,51 @@ class MainWindow(QMainWindow):
         self.txt_slide_notes.setFont(QFont("Malgun Gothic", 13))
         notes_layout.addWidget(self.txt_slide_notes, 1)
 
-        layout.addWidget(self.grp_notes, 1)
+        # 우측 상단 탭: 일반 모드에서는 탭 바 숨김(성경+스타일 표시),
+        # PPT/사진 모드에서는 [📖 성경 송출] ↔ [📝 슬라이드 노트] 탭으로 언제든 전환 가능
+        self.side_tabs = QTabWidget()
+        self.side_tabs.setDocumentMode(True)
+        self.side_tabs.addTab(self.bible_style_splitter, self.t("bible_group"))
+        self.side_tabs.addTab(self.grp_notes, self.t("notes_group"))
+        self.side_tabs.tabBar().setVisible(False)
+        self._was_notes_mode = False
+        layout.addWidget(self.side_tabs, 1)
 
         self.side_panel_container = widget
         return widget
 
     # ------------------------------------------------------------------
-    # 우측 패널 전환 (텍스트 편집·스타일 ↔ 슬라이드 노트)
+    # 우측 패널 전환 (성경·스타일 ↔ 슬라이드 노트 탭)
     # ------------------------------------------------------------------
     def _update_side_panel_mode(self):
-        """PPT 슬라이드 모드에서는 텍스트 편집/스타일 대신 슬라이드 노트를 보여준다."""
+        """PPT/사진 모드에서도 성경 송출 탭을 열어 성경을 추가할 수 있도록 탭으로 전환한다."""
         if not hasattr(self, "grp_notes"):
             return
         pptx = self._is_pptx_mode()
         images = self._is_image_folder_mode()
         mix_kind = self._mix_focus_kind()
         if mix_kind:
-            # 묶음: 지금 고른(송출한) 카드의 종류에 따라 노트 칸 / 글자 스타일 칸
             images = mix_kind == "image"
-        notes_mode = pptx or images or mix_kind == "slide"   # 오른쪽 칸에 노트를 보여 주는 모드
+        notes_mode = pptx or images or mix_kind == "slide"
+        was_notes_mode = bool(getattr(self, "_was_notes_mode", False))
+        self._was_notes_mode = notes_mode
+
         self.grp_edit.setVisible(False)
-        if hasattr(self, "bible_style_splitter"):
-            self.bible_style_splitter.setVisible(not notes_mode)
-        if hasattr(self, "grp_bible"):
-            self.grp_bible.setVisible(not notes_mode)
-        self.grp_style.setVisible(not notes_mode)
-        self.grp_notes.setVisible(notes_mode)
         self.btn_image_note_edit.setVisible(images)
-        self.grp_notes.setTitle(self.t("image_notes_group" if images else "notes_group"))
+        notes_title = self.t("image_notes_group" if images else "notes_group")
+        self.grp_notes.setTitle(notes_title)
         self.txt_slide_notes.setPlaceholderText(self.t("image_notes_empty" if images else "notes_empty"))
+
+        if hasattr(self, "side_tabs"):
+            self.side_tabs.setTabText(1, notes_title)
+            self.side_tabs.tabBar().setVisible(notes_mode)
+            if notes_mode and not was_notes_mode:
+                # PPT/사진 모드로 처음 들어올 때만 슬라이드 노트 탭으로 자동 전환
+                # (사용자가 직접 성경 탭을 눌렀다면 그대로 유지)
+                self.side_tabs.setCurrentIndex(1)
+            elif not notes_mode:
+                self.side_tabs.setCurrentIndex(0)
+
         if hasattr(self, "btn_show_mode"):
             self.btn_show_mode.setVisible(pptx)
         container = getattr(self, "side_panel_container", None)
@@ -4787,7 +4805,6 @@ class MainWindow(QMainWindow):
         mode_key = ("mix" if mix_kind and notes_mode else
                     "pptx" if pptx else ("images" if images else ""))
         if not notes_mode or mode_key != getattr(self, "_notes_panel_mode", ""):
-            # 모드가 바뀌면 앞 모드의 노트를 남겨 두지 않는다
             self.txt_slide_notes.clear()
             self.lbl_notes_slide.setText("")
         self._notes_panel_mode = mode_key
@@ -5080,9 +5097,12 @@ class MainWindow(QMainWindow):
         if not path:
             return
         self._register_text_file(path)
-        self._load_text_file(path, select_index=start_index, broadcast=broadcast)
-        if hasattr(self, "para_tab"):
-            self.para_tab.setCurrentIndex(0)
+        # PPT/이미지 폴더를 보고 있는 중에 [➕ 추가]를 누른 경우에는 현재 화면을 방해하지 않고
+        # 왼쪽 목록에만 추가한다 (더블클릭으로 즉시 송출할 때만 바로 전환)
+        if broadcast or not (self._is_pptx_mode() or self._is_image_folder_mode()):
+            self._load_text_file(path, select_index=start_index, broadcast=broadcast)
+            if hasattr(self, "para_tab"):
+                self.para_tab.setCurrentIndex(0)
         self.statusBar().showMessage(
             self.t("bible_status_loaded", title, len(ordered)), 3500
         )
