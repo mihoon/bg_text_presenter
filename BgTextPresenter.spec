@@ -6,7 +6,7 @@
 #   결과: dist\BgTextPresenter\BgTextPresenter.exe  (폴더째로 옮겨서 써야 한다)
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('app_icon.png', '.'), ('app_icon.ico', '.')]
+datas = [('app_icon.png', '.'), ('app_icon.ico', '.'), ('bibles', 'bibles')]
 binaries = []
 hiddenimports = [
     'PySide6.QtMultimedia', 'PySide6.QtNetwork',

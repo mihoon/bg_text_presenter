@@ -1,0 +1,195 @@
+# -*- coding: utf-8 -*-
+"""
+성경 XML 로더 및 구절 조회 유틸리티
+
+지원 형식:
+    <bible translation="...">
+      <testament name="Old|New">
+        <book number="1..66">
+          <chapter number="1..">
+            <verse number="1..">본문</verse>
+"""
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+BOOKS_KO = (
+    "창세기", "출애굽기", "레위기", "민수기", "신명기",
+    "여호수아", "사사기", "룻기", "사무엘상", "사무엘하",
+    "열왕기상", "열왕기하", "역대상", "역대하", "에스라",
+    "느헤미야", "에스더", "욥기", "시편", "잠언",
+    "전도서", "아가", "이사야", "예레미야", "예레미야애가",
+    "에스겔", "다니엘", "호세아", "요엘", "아모스",
+    "오바댜", "요나", "미가", "나훔", "하박국",
+    "스바냐", "학개", "스가랴", "말라기",
+    "마태복음", "마가복음", "누가복음", "요한복음", "사도행전",
+    "로마서", "고린도전서", "고린도후서", "갈라디아서", "에베소서",
+    "빌립보서", "골로새서", "데살로니가전서", "데살로니가후서", "디모데전서",
+    "디모데후서", "디도서", "빌레몬서", "히브리서", "야고보서",
+    "베드로전서", "베드로후서", "요한일서", "요한이서", "요한삼서",
+    "유다서", "요한계시록",
+)
+
+BOOKS_EN = (
+    "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy",
+    "Joshua", "Judges", "Ruth", "1 Samuel", "2 Samuel",
+    "1 Kings", "2 Kings", "1 Chronicles", "2 Chronicles", "Ezra",
+    "Nehemiah", "Esther", "Job", "Psalms", "Proverbs",
+    "Ecclesiastes", "Song of Songs", "Isaiah", "Jeremiah", "Lamentations",
+    "Ezekiel", "Daniel", "Hosea", "Joel", "Amos",
+    "Obadiah", "Jonah", "Micah", "Nahum", "Habakkuk",
+    "Zephaniah", "Haggai", "Zechariah", "Malachi",
+    "Matthew", "Mark", "Luke", "John", "Acts",
+    "Romans", "1 Corinthians", "2 Corinthians", "Galatians", "Ephesians",
+    "Philippians", "Colossians", "1 Thessalonians", "2 Thessalonians", "1 Timothy",
+    "2 Timothy", "Titus", "Philemon", "Hebrews", "James",
+    "1 Peter", "2 Peter", "1 John", "2 John", "3 John",
+    "Jude", "Revelation",
+)
+
+BOOKS_CEB = (
+    "Genesis", "Exodo", "Levitico", "Mga Numero", "Deuteronomio",
+    "Josue", "Mga Maghuhukom", "Rut", "1 Samuel", "2 Samuel",
+    "1 Mga Hari", "2 Mga Hari", "1 Cronicas", "2 Cronicas", "Esdras",
+    "Nehemias", "Ester", "Job", "Mga Salmo", "Mga Panultihon",
+    "Ecclesiastes", "Awit ni Solomon", "Isaias", "Jeremias", "Mga Pagbangotan",
+    "Ezequiel", "Daniel", "Oseas", "Joel", "Amos",
+    "Abdias", "Jonas", "Miqueas", "Nahum", "Habacuc",
+    "Sofonias", "Hageo", "Zacarias", "Malaquias",
+    "Mateo", "Marcos", "Lucas", "Juan", "Mga Buhat",
+    "Mga Taga-Roma", "1 Mga Taga-Corinto", "2 Mga Taga-Corinto", "Mga Taga-Galacia", "Mga Taga-Efeso",
+    "Mga Taga-Filipos", "Mga Taga-Colosas", "1 Mga Taga-Tesalonica", "2 Mga Taga-Tesalonica", "1 Timoteo",
+    "2 Timoteo", "Tito", "Filemon", "Mga Hebreo", "Santiago",
+    "1 Pedro", "2 Pedro", "1 Juan", "2 Juan", "3 Juan",
+    "Judas", "Pinadayag",
+)
+
+
+def _detect_lang(display_name: str, translation_attr: str) -> str:
+    combined = f"{display_name} {translation_attr}".lower()
+    if "cebuano" in combined or "rcpv" in combined or "bisaya" in combined or "balita" in combined:
+        return "ceb"
+    if any("\uac00" <= ch <= "\ud7a3" for ch in display_name) or "korean" in combined or "nkrv" in combined:
+        return "ko"
+    return "en"
+
+
+def book_name_for(book_num: int, lang: str = "ko") -> str:
+    idx = int(book_num) - 1
+    table = BOOKS_KO if lang == "ko" else (BOOKS_CEB if lang == "ceb" else BOOKS_EN)
+    if 0 <= idx < len(table):
+        return table[idx]
+    return f"Book {book_num}"
+
+
+def bible_search_dirs(base_dir: str = None) -> list:
+    """성경 XML 파일을 찾을 폴더 목록 (개발 폴더 / PyInstaller _MEIPASS / exe 옆 bibles)."""
+    dirs = []
+    if base_dir:
+        dirs.append(os.path.join(base_dir, "bibles"))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        dirs.append(os.path.join(meipass, "bibles"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    dirs.append(os.path.join(here, "bibles"))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    dirs.append(os.path.join(exe_dir, "bibles"))
+    seen = set()
+    result = []
+    for d in dirs:
+        norm = os.path.normcase(os.path.abspath(d))
+        if norm not in seen and os.path.isdir(d):
+            seen.add(norm)
+            result.append(d)
+    return result
+
+
+def discover_bible_files(base_dir: str = None) -> list:
+    """사용 가능한 성경 역본 목록 [(표시 이름, 파일 경로), ...] 을 반환한다."""
+    found = {}
+    for folder in bible_search_dirs(base_dir):
+        try:
+            for entry in os.listdir(folder):
+                if entry.lower().endswith(".xml"):
+                    name = os.path.splitext(entry)[0]
+                    if name not in found:
+                        found[name] = os.path.join(folder, entry)
+        except OSError:
+            continue
+    preferred = ("개역개정", "NIV", "RCPV")
+    ordered = []
+    for key in preferred:
+        if key in found:
+            ordered.append((key, found.pop(key)))
+    for key in sorted(found.keys()):
+        ordered.append((key, found[key]))
+    return ordered
+
+
+class BibleTranslation:
+    """단일 성경 역본 XML 파싱 결과 (권 -> 장 -> 절)."""
+
+    def __init__(self, display_name: str, file_path: str):
+        self.display_name = display_name
+        self.file_path = file_path
+        self.translation_attr = ""
+        self.lang = "ko"
+        # {book_num: {chapter_num: [(verse_num, text), ...]}}
+        self._data = {}
+        self._loaded = False
+
+    def load(self):
+        if self._loaded:
+            return
+        tree = ET.parse(self.file_path)
+        root = tree.getroot()
+        self.translation_attr = root.attrib.get("translation", "")
+        self.lang = _detect_lang(self.display_name, self.translation_attr)
+        data = {}
+        for book_el in root.iter("book"):
+            try:
+                bnum = int(book_el.attrib.get("number", "0"))
+            except ValueError:
+                continue
+            if bnum <= 0:
+                continue
+            chapters = data.setdefault(bnum, {})
+            for chap_el in book_el.findall("chapter"):
+                try:
+                    cnum = int(chap_el.attrib.get("number", "0"))
+                except ValueError:
+                    continue
+                if cnum <= 0:
+                    continue
+                vlist = []
+                for v_el in chap_el.findall("verse"):
+                    try:
+                        vnum = int(v_el.attrib.get("number", "0"))
+                    except ValueError:
+                        continue
+                    vtxt = (v_el.text or "").strip()
+                    if vnum > 0 and vtxt:
+                        vlist.append((vnum, vtxt))
+                if vlist:
+                    chapters[cnum] = vlist
+        self._data = data
+        self._loaded = True
+
+    def books(self) -> list:
+        """[(book_num, book_name), ...]"""
+        self.load()
+        return [(b, book_name_for(b, self.lang)) for b in sorted(self._data.keys())]
+
+    def chapters(self, book_num: int) -> list:
+        self.load()
+        return sorted(self._data.get(int(book_num), {}).keys())
+
+    def verses(self, book_num: int, chapter_num: int) -> list:
+        """[(verse_num, verse_text), ...]"""
+        self.load()
+        return list(self._data.get(int(book_num), {}).get(int(chapter_num), []))
+
+    def format_verse_slide(self, book_num: int, chapter_num: int, verse_num: int, text: str) -> str:
+        """한 절을 송출 슬라이드 문자열로 포맷한다."""
+        bname = book_name_for(book_num, self.lang)
+        return f"{bname} {chapter_num}:{verse_num}\n{text}"

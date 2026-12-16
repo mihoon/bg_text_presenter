@@ -45,6 +45,7 @@ import image_notes
 import mix_bundle
 from library_model import Library, LOOSE
 import subtitles
+import bible_engine
 import ppt_engine
 from version import APP_VERSION
 from update_dialog import UpdateController
@@ -244,7 +245,18 @@ TRANSLATIONS = {
         "preview_title": "📡 송출 화면 미리보기",
         "edit_group": "✏️ 텍스트 편집",
         "open_editor_dialog": "✏️ 텍스트 편집기 열기",
-        "btn_direct_write": "✍️ 새 텍스트 직접 작성/송출",
+        "btn_direct_write": "✍️ 새 텍스트",
+        "btn_direct_write_tip": "새 텍스트를 직접 작성하고 즉시 송출하는 탭으로 이동합니다",
+        # --- 성경 송출 ---
+        "bible_group": "📖 성경 송출",
+        "bible_all_chapter": "장 전체",
+        "bible_all_chapter_tip": "현재 장의 모든 절을 선택합니다",
+        "bible_send_btn": "📤 송출",
+        "bible_send_tip": "선택한 절들을 한 절씩 송출 슬라이드로 불러오고 첫 절을 바로 송출합니다 (Ctrl/Shift 다중 선택)",
+        "bible_verse_tip": "Ctrl·Shift 클릭으로 여러 절 선택 후 [송출], 더블클릭으로 즉시 송출",
+        "bible_no_files": "(성경 XML 없음)",
+        "bible_chapter_fmt": "{0}장",
+        "bible_status_loaded": "📖 {0} {1} {2}장 ({3}절) 송출 준비",
         "edit_mode_toggle": "✏️ 편집 모드 켜기",
         "edit_mode_off": "✏️ 편집 모드 끄기",
         "rad_edit_current_short": "현재 문단",
@@ -623,7 +635,18 @@ TRANSLATIONS = {
         "preview_title": "📡 Broadcast Preview",
         "edit_group": "✏️ Text Edit",
         "open_editor_dialog": "✏️ Open Text Editor",
-        "btn_direct_write": "✍️ Direct Text Input",
+        "btn_direct_write": "✍️ New Text",
+        "btn_direct_write_tip": "Switch to the direct text writing & broadcasting tab",
+        # --- Bible presenter ---
+        "bible_group": "📖 Bible",
+        "bible_all_chapter": "All",
+        "bible_all_chapter_tip": "Select all verses in the current chapter",
+        "bible_send_btn": "📤 Show",
+        "bible_send_tip": "Load selected verses (1 verse per slide) and show the first verse (Ctrl/Shift multi-select)",
+        "bible_verse_tip": "Ctrl/Shift-click to select multiple verses, then Show (double-click to show immediately)",
+        "bible_no_files": "(No Bible XML)",
+        "bible_chapter_fmt": "Ch. {0}",
+        "bible_status_loaded": "📖 {0} {1} {2} ({3} verses)",
         "edit_mode_toggle": "✏️ Edit Mode",
         "edit_mode_off": "✏️ Exit Edit Mode",
         "rad_edit_current_short": "Current Para",
@@ -1233,10 +1256,11 @@ class AspectFitBox(QWidget):
         if h > avail_h:
             h = avail_h
             w = int(round(h * aspect))
-        # 가로는 가운데, 세로는 위쪽에 붙인다 (아래 상태 글자와 떨어지지 않게)
-        self._child.setGeometry((avail_w - w) // 2, 0, max(1, w), max(1, h))
+        # 가로는 가운데, 세로는 아래쪽에 붙인다 (오른쪽 제일 아래 고정)
+        y = max(0, avail_h - h)
+        self._child.setGeometry((avail_w - w) // 2, y, max(1, w), max(1, h))
         if footer_h:
-            self._footer.setGeometry(0, h + gap, avail_w, footer_h)
+            self._footer.setGeometry(0, y + h + gap, avail_w, footer_h)
 
 
 class PreviewWidget(QWidget):
@@ -1826,6 +1850,35 @@ def _make_align_icon(align: str) -> QIcon:
         else:
             x = (size - w) / 2.0
         p.drawRoundedRect(QRectF(x, y, w, h), 0.9, 0.9)
+    p.end()
+    return QIcon(pm)
+
+
+def _make_valign_icon(valign: str) -> QIcon:
+    """일관된 벡터 스타일의 세로 위치(위/가운데/아래) 아이콘을 생성한다."""
+    size = 18
+    dpr = 2
+    pm = QPixmap(size * dpr, size * dpr)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    # 얇은 화면 테두리(세로 위치를 직관적으로 보여 줌)
+    p.setPen(QPen(QColor("#888888"), 1.0))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QRectF(1.5, 1.5, size - 3.0, size - 3.0), 2.0, 2.0)
+    # 안쪽 2줄 텍스트 막대
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#f0f0f0"))
+    if valign == "top":
+        ys = (3.4, 6.4)
+    elif valign == "bottom":
+        ys = (10.0, 13.0)
+    else:
+        ys = (6.7, 9.7)
+    for w, y in zip((10.0, 7.0), ys):
+        x = (size - w) / 2.0
+        p.drawRoundedRect(QRectF(x, y, w, 1.8), 0.8, 0.8)
     p.end()
     return QIcon(pm)
 
@@ -3183,13 +3236,17 @@ class MainWindow(QMainWindow):
             self.btn_direct_save.setText(self.t("btn_direct_save"))
             self.btn_direct_save.setToolTip(self.t("btn_direct_save_tip"))
 
-        # 우측 편집 및 스타일 패널
-        if hasattr(self, "grp_edit"):
-            self.grp_edit.setTitle(self.t("edit_group"))
-        if hasattr(self, "btn_edit_dialog"):
-            self.btn_edit_dialog.setText(self.t("open_editor_dialog"))
+        # 우측 성경 송출 및 스타일 패널
+        if hasattr(self, "grp_bible"):
+            self.grp_bible.setTitle(self.t("bible_group"))
+            self.btn_bible_all.setText(self.t("bible_all_chapter"))
+            self.btn_bible_all.setToolTip(self.t("bible_all_chapter_tip"))
+            self.btn_bible_send.setText(self.t("bible_send_btn"))
+            self.btn_bible_send.setToolTip(self.t("bible_send_tip"))
+            self.list_bible_verses.setToolTip(self.t("bible_verse_tip"))
         if hasattr(self, "btn_direct_write"):
             self.btn_direct_write.setText(self.t("btn_direct_write"))
+            self.btn_direct_write.setToolTip(self.t("btn_direct_write_tip"))
         if hasattr(self, "btn_edit_toggle"):
             self.btn_edit_toggle.setText(self.t("edit_mode_off") if self.btn_edit_toggle.isChecked() else self.t("edit_mode_toggle"))
         if hasattr(self, "rad_edit_current"):
@@ -3226,15 +3283,11 @@ class MainWindow(QMainWindow):
         if hasattr(self, "chk_border"):
             self.chk_border.setText(self.t("text_border"))
         if hasattr(self, "halign_buttons"):
-            self.lbl_halign.setText(self.t("text_halign"))
             for key, btn in self.halign_buttons.items():
-                btn.setText(self.t(f"halign_{key}"))
-                btn.setToolTip(self.t("halign_tip"))
+                btn.setToolTip(f"{self.t('text_halign')}: {self.t(f'halign_{key}')}")
         if hasattr(self, "valign_buttons"):
-            self.lbl_valign.setText(self.t("text_valign"))
             for key, btn in self.valign_buttons.items():
-                btn.setText(self.t(f"valign_{key}"))
-                btn.setToolTip(self.t("valign_tip"))
+                btn.setToolTip(f"{self.t('text_valign')}: {self.t(f'valign_{key}')}")
             self.lbl_margin_top.setText(self.t("margin_top"))
             self.lbl_margin_bottom.setText(self.t("margin_bottom"))
             self.spin_margin_top.setToolTip(self.t("margin_tip"))
@@ -3243,8 +3296,6 @@ class MainWindow(QMainWindow):
             self.lbl_border_width.setText(self.t("border_width"))
         if hasattr(self, "lbl_border_color"):
             self.lbl_border_color.setText(self.t("border_color"))
-        if hasattr(self, "btn_clear_text"):
-            self.btn_clear_text.setText(self.t("clear_text_btn"))
 
         if hasattr(self, "lbl_preview_title"):
             self.lbl_preview_title.setText(self.t("preview_title"))
@@ -3408,20 +3459,20 @@ class MainWindow(QMainWindow):
         right_splitter = QSplitter(Qt.Orientation.Vertical, right_container)
         right_layout.addWidget(right_splitter)
 
-        # 우측 상단: 텍스트 편집 + 글자 스타일 (컴팩트)
+        # 우측 상단: 성경 송출 + 글자 스타일 (또는 슬라이드 노트)
         right_splitter.addWidget(self._build_edit_and_style_panel())
 
-        # 우측 하단: 송출 화면 미리보기
+        # 우측 하단: 송출 화면 미리보기 (제일 아래에 밀착)
         right_splitter.addWidget(self._build_preview_panel())
 
-        right_splitter.setSizes([300, 360])
-        right_splitter.setStretchFactor(0, 0)
-        right_splitter.setStretchFactor(1, 1)
+        right_splitter.setSizes([460, 200])
+        right_splitter.setStretchFactor(0, 1)
+        right_splitter.setStretchFactor(1, 0)
         self.right_splitter = right_splitter
         main_splitter.addWidget(right_container)
 
-        # 3단 크기 분배: 좌측(240px), 가운데(860px, stretch=1), 우측(220px)
-        main_splitter.setSizes([240, 860, 220])
+        # 3단 크기 분배: 좌측(240px), 가운데(820px, stretch=1), 우측(270px)
+        main_splitter.setSizes([240, 820, 270])
         main_splitter.setStretchFactor(0, 0)
         main_splitter.setStretchFactor(1, 1)
         main_splitter.setStretchFactor(2, 0)
@@ -3764,7 +3815,8 @@ class MainWindow(QMainWindow):
         """중앙: 실시간 미리보기"""
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(4)
 
         self.lbl_preview_title = QLabel("📡 송출 화면 미리보기")
         self.lbl_preview_title.setStyleSheet("font-weight: bold; color: #e74c3c;")
@@ -3772,12 +3824,10 @@ class MainWindow(QMainWindow):
 
         self.preview = PreviewWidget()
         self.preview.setStyleSheet("border: 1px solid #3e3e42; border-radius: 6px; background-color: #000;")
-        # 칸 크기는 스플리터로 자유롭게, 미리보기는 그 안에 비율대로 (노트를 위아래로 넓힐 수 있게)
+        # 상태 글자는 내부 상태 추적/테스트용으로만 유지하고 화면 아래 설명은 숨긴다
         self.lbl_status = QLabel("배경: 투명 배경")
-        self.lbl_status.setWordWrap(True)
-        self.lbl_status.setStyleSheet("color: #9ad0ff; font-weight: bold;")
-        # 상태 글자는 미리보기 바로 밑에 붙어 다닌다
-        self.preview_box = AspectFitBox(self.preview, footer=self.lbl_status)
+        self.lbl_status.setVisible(False)
+        self.preview_box = AspectFitBox(self.preview, footer=None)
         layout.addWidget(self.preview_box, 1)
         return widget
 
@@ -3834,6 +3884,15 @@ class MainWindow(QMainWindow):
         list_ctrl_row.addWidget(self.spin_list_columns)
 
         list_ctrl_row.addStretch(1)
+
+        self.btn_direct_write = QPushButton(self.t("btn_direct_write"))
+        self.btn_direct_write.setToolTip(self.t("btn_direct_write_tip"))
+        self.btn_direct_write.setStyleSheet(
+            "QPushButton { background-color: #1e3a5f; color: white; font-size: 12px; padding: 4px 10px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #2a4d7a; }"
+        )
+        self.btn_direct_write.clicked.connect(self._open_direct_text_tab)
+        list_ctrl_row.addWidget(self.btn_direct_write)
 
         self.btn_save_paragraphs = QPushButton(self.t("btn_save_paragraphs"))
         self.btn_save_paragraphs.setToolTip(self.t("btn_save_paragraphs_tip"))
@@ -4196,51 +4255,26 @@ class MainWindow(QMainWindow):
         self.list_text_files.customContextMenuRequested.connect(self._on_library_context_menu)
         group_layout.addWidget(self.list_text_files, 1)
 
-        self.lbl_text_files_hint = QLabel("💡 텍스트 파일이나 폴더를 직접 끌어다 놓거나(드래그&드롭) 클릭하여 로드합니다.")
-        self.lbl_text_files_hint.setWordWrap(True)
-        self.lbl_text_files_hint.setStyleSheet("color: #777; font-size: 10px; margin-top: 2px;")
-        group_layout.addWidget(self.lbl_text_files_hint)
-
         layout.addWidget(group)
         return widget
 
     def _build_edit_and_style_panel(self) -> QWidget:
-        """우측 상단: 편집 모드 + 글자 스타일 (컴팩트)"""
+        """우측 상단: 성경 송출 + 컴팩트 글자 스타일 (PPT/사진 모드에서는 슬라이드 노트)"""
         widget = QWidget()
-        widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(widget)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(6, 6, 6, 4)
         layout.setSpacing(6)
 
-        # --- 편집 모드 ---
-        self.grp_edit = QGroupBox("✏️ 텍스트 편집")
-        edit_layout = QVBoxLayout(self.grp_edit)
-        self.btn_edit_dialog = QPushButton("✏️ 텍스트 편집기 열기")
-        self.btn_edit_dialog.setStyleSheet(
-            "QPushButton { background-color: #2c3e50; color: #ffffff; font-weight: bold; padding: 8px 4px; border-radius: 6px; font-size: 12px; }"
-            "QPushButton:hover { background-color: #34495e; }"
-        )
-        self.btn_edit_dialog.clicked.connect(self._open_edit_dialog)
-        edit_layout.addWidget(self.btn_edit_dialog)
-
-        self.btn_direct_write = QPushButton("✍️ 새 텍스트 직접 작성/송출")
-        self.btn_direct_write.setStyleSheet(
-            "QPushButton { background-color: #1e3a5f; color: #ffffff; font-weight: bold; padding: 7px 4px; border-radius: 6px; font-size: 12px; }"
-            "QPushButton:hover { background-color: #2a4d7a; }"
-        )
-        self.btn_direct_write.clicked.connect(self._open_direct_text_tab)
-        edit_layout.addWidget(self.btn_direct_write)
-
-        # test_gui_init.py 호환을 위한 위젯들 (필요 시 프로그래밍 방식으로 조작 가능)
-        self.btn_edit_toggle = QPushButton("✏️ 편집 모드 켜기")
+        # 기존 테스트 호환용 숨김 위젯들 (화면에는 표시하지 않음)
+        self.grp_edit = QGroupBox()
+        self.grp_edit.setVisible(False)
+        self.btn_edit_toggle = QPushButton()
         self.btn_edit_toggle.setCheckable(True)
         self.btn_edit_toggle.setVisible(False)
         self.btn_edit_toggle.clicked.connect(self._toggle_edit_mode)
-        edit_layout.addWidget(self.btn_edit_toggle)
-
         self.edit_area = QWidget()
         self.edit_area.setVisible(False)
-        self.edit_area_layout = QVBoxLayout(self.edit_area)
         self.rad_edit_current = QRadioButton("현재 문단")
         self.rad_edit_all = QRadioButton("전체 텍스트")
         self.rad_edit_current.setChecked(True)
@@ -4249,15 +4283,81 @@ class MainWindow(QMainWindow):
         self.btn_apply_edit.clicked.connect(self._apply_edit)
         self.btn_cancel_edit = QPushButton("↩ 취소")
         self.btn_cancel_edit.clicked.connect(self._cancel_edit)
-        edit_layout.addWidget(self.edit_area)
 
-        layout.addWidget(self.grp_edit)
+        # --- 성경 송출 (역본 -> 66권 -> 장 -> 절 Ctrl/Shift 다중 선택 / 장 전체 선택 -> 한 절씩 송출) ---
+        self.grp_bible = QGroupBox(self.t("bible_group"))
+        bible_layout = QVBoxLayout(self.grp_bible)
+        bible_layout.setContentsMargins(6, 6, 6, 6)
+        bible_layout.setSpacing(5)
 
-        # --- 텍스트 스타일 ---
+        # 1줄: 역본 + 성경 66권
+        bible_row1 = QHBoxLayout()
+        bible_row1.setSpacing(4)
+        self.combo_bible_version = QComboBox()
+        self.combo_bible_version.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.combo_bible_version.setMinimumWidth(68)
+        self.combo_bible_version.currentIndexChanged.connect(self._on_bible_version_changed)
+        bible_row1.addWidget(self.combo_bible_version, 2)
+
+        self.combo_bible_book = QComboBox()
+        self.combo_bible_book.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.combo_bible_book.setMinimumWidth(84)
+        self.combo_bible_book.currentIndexChanged.connect(self._on_bible_book_changed)
+        bible_row1.addWidget(self.combo_bible_book, 3)
+        bible_layout.addLayout(bible_row1)
+
+        # 2줄: 장 + 장 전체 선택 + 송출
+        bible_row2 = QHBoxLayout()
+        bible_row2.setSpacing(4)
+        self.combo_bible_chapter = QComboBox()
+        self.combo_bible_chapter.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.combo_bible_chapter.setMinimumWidth(64)
+        self.combo_bible_chapter.currentIndexChanged.connect(self._on_bible_chapter_changed)
+        bible_row2.addWidget(self.combo_bible_chapter, 2)
+
+        self.btn_bible_all = QPushButton(self.t("bible_all_chapter"))
+        self.btn_bible_all.setToolTip(self.t("bible_all_chapter_tip"))
+        self.btn_bible_all.setStyleSheet(
+            "QPushButton { background-color: #3e3e42; color: white; font-size: 11px; padding: 4px 6px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #4e4e52; }"
+        )
+        self.btn_bible_all.clicked.connect(self._bible_select_all_verses)
+        bible_row2.addWidget(self.btn_bible_all)
+
+        self.btn_bible_send = QPushButton(self.t("bible_send_btn"))
+        self.btn_bible_send.setToolTip(self.t("bible_send_tip"))
+        self.btn_bible_send.setStyleSheet(
+            "QPushButton { background-color: #1e7e34; color: white; font-size: 11px; font-weight: bold; padding: 4px 8px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #28a745; }"
+        )
+        self.btn_bible_send.clicked.connect(self._bible_send_selected)
+        bible_row2.addWidget(self.btn_bible_send)
+        bible_layout.addLayout(bible_row2)
+
+        # 절 목록 (Ctrl / Shift 다중 선택, 더블클릭 즉시 송출)
+        self.list_bible_verses = QListWidget()
+        self.list_bible_verses.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.list_bible_verses.setToolTip(self.t("bible_verse_tip"))
+        self.list_bible_verses.setMinimumHeight(90)
+        self.list_bible_verses.setStyleSheet(
+            "QListWidget { background-color: #1a1a1a; color: #f0f0f0; border: 1px solid #333337; border-radius: 4px; font-size: 12px; }"
+            "QListWidget::item { padding: 3px 5px; }"
+            "QListWidget::item:selected { background-color: #005a9e; color: white; }"
+        )
+        self.list_bible_verses.itemDoubleClicked.connect(self._on_bible_verse_double_clicked)
+        bible_layout.addWidget(self.list_bible_verses, 1)
+
+        layout.addWidget(self.grp_bible, 1)
+
+        # --- 텍스트 스타일 (컴팩트 1줄 배치) ---
         self.grp_style = QGroupBox("🎨 글자 스타일")
         style_layout = QVBoxLayout(self.grp_style)
+        style_layout.setContentsMargins(6, 6, 6, 6)
+        style_layout.setSpacing(5)
 
+        # 1줄: 글꼴
         row_font = QHBoxLayout()
+        row_font.setSpacing(4)
         self.lbl_style_font = QLabel("글꼴")
         row_font.addWidget(self.lbl_style_font)
         self.font_combo = LazyFontComboBox()
@@ -4267,96 +4367,92 @@ class MainWindow(QMainWindow):
         row_font.addWidget(self.font_combo, 1)
         style_layout.addLayout(row_font)
 
-        row_size = QHBoxLayout()
+        # 2줄: 글자 크기 + 글자 색 한 줄에
+        row_size_color = QHBoxLayout()
+        row_size_color.setSpacing(4)
         self.lbl_style_size = QLabel("크기")
-        row_size.addWidget(self.lbl_style_size)
+        row_size_color.addWidget(self.lbl_style_size)
         self.size_spin = QSpinBox()
         self.size_spin.setRange(8, 400)
         self.size_spin.setValue(48)
+        self.size_spin.setMinimumWidth(72)
         self.size_spin.valueChanged.connect(self._on_style_changed)
-        row_size.addWidget(self.size_spin, 1)
-        style_layout.addLayout(row_size)
-
-        row_color = QHBoxLayout()
-        self.lbl_style_color = QLabel("글자 색")
-        row_color.addWidget(self.lbl_style_color)
+        row_size_color.addWidget(self.size_spin, 1)
+        self.lbl_style_color = QLabel("색")
+        row_size_color.addWidget(self.lbl_style_color)
         self.btn_text_color = QPushButton("")
-        self.btn_text_color.setFixedHeight(26)
-        self.btn_text_color.setMaximumWidth(80)
+        self.btn_text_color.setFixedSize(36, 24)
         self.btn_text_color.clicked.connect(self._pick_text_color)
         self._set_chip_color(self.btn_text_color, QColor("#FFFFFF"))
-        row_color.addWidget(self.btn_text_color, 1)
-        style_layout.addLayout(row_color)
+        row_size_color.addWidget(self.btn_text_color)
+        style_layout.addLayout(row_size_color)
 
+        # 3줄: 테두리 체크 + 두께 + 테두리 색 한 줄에
         row_border = QHBoxLayout()
-        self.chk_border = QCheckBox("글자 테두리")
+        row_border.setSpacing(4)
+        self.chk_border = QCheckBox("테두리")
         self.chk_border.setChecked(True)
         self.chk_border.toggled.connect(self._on_style_changed)
         row_border.addWidget(self.chk_border)
         self.border_width_spin = QSpinBox()
         self.border_width_spin.setRange(1, 20)
         self.border_width_spin.setValue(3)
+        self.border_width_spin.setMinimumWidth(62)
         self.border_width_spin.valueChanged.connect(self._on_style_changed)
-        self.lbl_border_width = QLabel("두께")
-        row_border.addWidget(self.lbl_border_width)
         row_border.addWidget(self.border_width_spin, 1)
-        style_layout.addLayout(row_border)
-
-        row_border_color = QHBoxLayout()
-        self.lbl_border_color = QLabel("테두리 색")
-        row_border_color.addWidget(self.lbl_border_color)
         self.btn_border_color = QPushButton("")
-        self.btn_border_color.setFixedHeight(26)
-        self.btn_border_color.setMaximumWidth(80)
+        self.btn_border_color.setFixedSize(36, 24)
         self.btn_border_color.clicked.connect(self._pick_border_color)
         self._set_chip_color(self.btn_border_color, QColor("#000000"))
-        row_border_color.addWidget(self.btn_border_color, 1)
-        style_layout.addLayout(row_border_color)
+        row_border.addWidget(self.btn_border_color)
+        style_layout.addLayout(row_border)
 
-        # 가로 정렬 (왼쪽 / 가운데 / 오른쪽)
+        # 4줄: 가로 정렬(좌/가운데/우) + 세로 위치(위/가운데/아래) 아이콘 한 줄에
         self._text_halign = "center"
-        self.lbl_halign = QLabel(self.t("text_halign"))
-        style_layout.addWidget(self.lbl_halign)
-        row_halign = QHBoxLayout()
-        row_halign.setSpacing(3)
-        self.halign_buttons = {}
-        valign_style = (
-            "QPushButton { background-color: #3e3e42; color: #dddddd; padding: 3px 6px; border-radius: 3px; }"
-            "QPushButton:checked { background-color: #007acc; color: white; font-weight: bold; }"
+        self._text_valign = "center"
+        row_align = QHBoxLayout()
+        row_align.setSpacing(3)
+        align_icon_style = (
+            "QPushButton { background-color: #3e3e42; padding: 3px; border-radius: 3px; }"
+            "QPushButton:hover { background-color: #4e4e52; }"
+            "QPushButton:checked { background-color: #007acc; }"
         )
+        self.halign_buttons = {}
         for key in TextStyle.HALIGNS:
-            btn = QPushButton(self.t(f"halign_{key}"))
+            btn = QPushButton("")
             btn.setCheckable(True)
-            btn.setStyleSheet(valign_style)
-            btn.setToolTip(self.t("halign_tip"))
+            btn.setIcon(_make_align_icon(key))
+            btn.setIconSize(QSize(16, 16))
+            btn.setFixedHeight(26)
+            btn.setStyleSheet(align_icon_style)
+            btn.setToolTip(f"{self.t('text_halign')}: {self.t(f'halign_{key}')}")
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.clicked.connect(lambda _=False, k=key: self._set_text_halign(k))
             self.halign_buttons[key] = btn
-            row_halign.addWidget(btn, 1)
+            row_align.addWidget(btn, 1)
         self.halign_buttons["center"].setChecked(True)
-        style_layout.addLayout(row_halign)
 
-        # 세로 위치 (위 / 가운데 / 아래) - 예배 중에도 한 번에 누를 수 있게 단추로
-        self._text_valign = "center"
-        self.lbl_valign = QLabel(self.t("text_valign"))
-        style_layout.addWidget(self.lbl_valign)
-        row_valign = QHBoxLayout()
-        row_valign.setSpacing(3)
+        row_align.addSpacing(6)
+
         self.valign_buttons = {}
         for key in TextStyle.VALIGNS:
-            btn = QPushButton(self.t(f"valign_{key}"))
+            btn = QPushButton("")
             btn.setCheckable(True)
-            btn.setStyleSheet(valign_style)
-            btn.setToolTip(self.t("valign_tip"))
+            btn.setIcon(_make_valign_icon(key))
+            btn.setIconSize(QSize(16, 16))
+            btn.setFixedHeight(26)
+            btn.setStyleSheet(align_icon_style)
+            btn.setToolTip(f"{self.t('text_valign')}: {self.t(f'valign_{key}')}")
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.clicked.connect(lambda _=False, k=key: self._set_text_valign(k))
             self.valign_buttons[key] = btn
-            row_valign.addWidget(btn, 1)
+            row_align.addWidget(btn, 1)
         self.valign_buttons["center"].setChecked(True)
-        style_layout.addLayout(row_valign)
+        style_layout.addLayout(row_align)
 
-        # 위/아래 여백 (화면 높이의 %) - 오른쪽 칸이 좁으므로 한 줄에 하나씩
+        # 5줄(위/아래 정렬일 때만 표시): 위/아래 여백 한 줄에
         row_margin = QHBoxLayout()
+        row_margin.setSpacing(4)
         self.lbl_margin_top = QLabel(self.t("margin_top"))
         row_margin.addWidget(self.lbl_margin_top)
         self.spin_margin_top = QSpinBox()
@@ -4366,8 +4462,6 @@ class MainWindow(QMainWindow):
         self.spin_margin_top.setToolTip(self.t("margin_tip"))
         self.spin_margin_top.valueChanged.connect(self._on_style_changed)
         row_margin.addWidget(self.spin_margin_top, 1)
-        style_layout.addLayout(row_margin)
-        row_margin = QHBoxLayout()
         self.lbl_margin_bottom = QLabel(self.t("margin_bottom"))
         row_margin.addWidget(self.lbl_margin_bottom)
         self.spin_margin_bottom = QSpinBox()
@@ -4379,11 +4473,9 @@ class MainWindow(QMainWindow):
         row_margin.addWidget(self.spin_margin_bottom, 1)
         style_layout.addLayout(row_margin)
 
-        self.btn_clear_text = QPushButton("✖ 텍스트 숨기기")
-        self.btn_clear_text.clicked.connect(self._clear_text)
-        style_layout.addWidget(self.btn_clear_text)
-
         layout.addWidget(self.grp_style)
+
+        self._init_bible_panel()
 
         # --- 슬라이드 노트 (PPT 모드에서 편집/스타일 대신 표시) ---
         self.grp_notes = QGroupBox(self.t("notes_group"))
@@ -4449,8 +4541,9 @@ class MainWindow(QMainWindow):
             # 묶음: 지금 고른(송출한) 카드의 종류에 따라 노트 칸 / 글자 스타일 칸
             images = mix_kind == "image"
         notes_mode = pptx or images or mix_kind == "slide"   # 오른쪽 칸에 노트를 보여 주는 모드
-        video = getattr(self, "current_source_type", "text") in ("video", "mix")
-        self.grp_edit.setVisible(not notes_mode and not video)
+        self.grp_edit.setVisible(False)
+        if hasattr(self, "grp_bible"):
+            self.grp_bible.setVisible(not notes_mode)
         self.grp_style.setVisible(not notes_mode)
         self.grp_notes.setVisible(notes_mode)
         self.btn_image_note_edit.setVisible(images)
@@ -4460,10 +4553,7 @@ class MainWindow(QMainWindow):
             self.btn_show_mode.setVisible(pptx)
         container = getattr(self, "side_panel_container", None)
         if container is not None:
-            # 노트는 스플리터로 크기를 조절할 수 있게 세로로 늘어나도록 한다
-            policy = (QSizePolicy.Policy.Preferred if notes_mode
-                      else QSizePolicy.Policy.Maximum)
-            container.setSizePolicy(QSizePolicy.Policy.Preferred, policy)
+            container.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         mode_key = ("mix" if mix_kind and notes_mode else
                     "pptx" if pptx else ("images" if images else ""))
         if not notes_mode or mode_key != getattr(self, "_notes_panel_mode", ""):
@@ -4472,6 +4562,162 @@ class MainWindow(QMainWindow):
             self.lbl_notes_slide.setText("")
         self._notes_panel_mode = mode_key
         self._sync_notes_popup()
+
+    # ------------------------------------------------------------------
+    # 성경 송출 (역본 -> 66권 -> 장 -> 절 Ctrl/Shift 다중 선택 / 장 전체 -> 한 절씩 송출)
+    # ------------------------------------------------------------------
+    def _init_bible_panel(self):
+        """bibles/ 폴더의 성경 XML 역본을 불러와 콤보박스를 채운다."""
+        self._bible_cache = {}  # {name: BibleTranslation}
+        files = bible_engine.discover_bible_files()
+        self.combo_bible_version.blockSignals(True)
+        self.combo_bible_version.clear()
+        if not files:
+            self.combo_bible_version.addItem(self.t("bible_no_files"), "")
+            self.combo_bible_version.setEnabled(False)
+            self.combo_bible_book.setEnabled(False)
+            self.combo_bible_chapter.setEnabled(False)
+            self.btn_bible_all.setEnabled(False)
+            self.btn_bible_send.setEnabled(False)
+            self.combo_bible_version.blockSignals(False)
+            return
+        for name, path in files:
+            self._bible_cache[name] = bible_engine.BibleTranslation(name, path)
+            self.combo_bible_version.addItem(name, name)
+        self.combo_bible_version.blockSignals(False)
+        self._on_bible_version_changed(0)
+
+    def _current_bible(self):
+        key = self.combo_bible_version.currentData()
+        return self._bible_cache.get(key) if key else None
+
+    def _on_bible_version_changed(self, _index: int = 0):
+        bible = self._current_bible()
+        if bible is None:
+            return
+        prev_book = self.combo_bible_book.currentData() or 1
+        prev_chap = self.combo_bible_chapter.currentData() or 1
+        try:
+            books = bible.books()
+        except Exception as e:
+            print(f"[성경] XML 읽기 실패 ({bible.display_name}): {e}")
+            return
+        self.combo_bible_book.blockSignals(True)
+        self.combo_bible_book.clear()
+        sel_idx = 0
+        for i, (bnum, bname) in enumerate(books):
+            self.combo_bible_book.addItem(bname, bnum)
+            if bnum == prev_book:
+                sel_idx = i
+        self.combo_bible_book.setCurrentIndex(sel_idx)
+        self.combo_bible_book.blockSignals(False)
+        self._populate_bible_chapters(preserve_chapter=prev_chap)
+
+    def _on_bible_book_changed(self, _index: int = 0):
+        self._populate_bible_chapters(preserve_chapter=1)
+
+    def _populate_bible_chapters(self, preserve_chapter: int = 1):
+        bible = self._current_bible()
+        bnum = self.combo_bible_book.currentData()
+        if bible is None or not bnum:
+            return
+        chaps = bible.chapters(bnum)
+        self.combo_bible_chapter.blockSignals(True)
+        self.combo_bible_chapter.clear()
+        sel_idx = 0
+        fmt = self.t("bible_chapter_fmt")
+        for i, cnum in enumerate(chaps):
+            self.combo_bible_chapter.addItem(fmt.format(cnum), cnum)
+            if cnum == preserve_chapter:
+                sel_idx = i
+        if chaps:
+            self.combo_bible_chapter.setCurrentIndex(sel_idx)
+        self.combo_bible_chapter.blockSignals(False)
+        self._on_bible_chapter_changed(self.combo_bible_chapter.currentIndex())
+
+    def _on_bible_chapter_changed(self, _index: int = 0):
+        bible = self._current_bible()
+        bnum = self.combo_bible_book.currentData()
+        cnum = self.combo_bible_chapter.currentData()
+        self.list_bible_verses.clear()
+        if bible is None or not bnum or not cnum:
+            return
+        for vnum, vtxt in bible.verses(bnum, cnum):
+            item = QListWidgetItem(f"{vnum}  {vtxt}")
+            item.setData(Qt.ItemDataRole.UserRole, (int(vnum), vtxt))
+            item.setToolTip(f"{vnum}: {vtxt}")
+            self.list_bible_verses.addItem(item)
+
+    def _bible_select_all_verses(self):
+        """현재 장의 모든 절을 선택한다."""
+        if self.list_bible_verses.count() == 0:
+            return
+        self.list_bible_verses.selectAll()
+        self.list_bible_verses.setFocus()
+
+    def _bible_load_and_broadcast(self, verse_items: list, start_index: int = 0):
+        """선택된 절들을 한 절씩 슬라이드 카드로 채우고 start_index 절을 즉시 송출한다."""
+        bible = self._current_bible()
+        bnum = self.combo_bible_book.currentData()
+        cnum = self.combo_bible_chapter.currentData()
+        if bible is None or not bnum or not cnum or not verse_items:
+            return
+        # 절 번호 순으로 정렬해 한 절씩 슬라이드 생성
+        ordered = sorted(
+            verse_items,
+            key=lambda it: (it.data(Qt.ItemDataRole.UserRole) or (0, ""))[0],
+        )
+        slides = []
+        for it in ordered:
+            data = it.data(Qt.ItemDataRole.UserRole)
+            if data:
+                vnum, vtxt = data
+                slides.append(bible.format_verse_slide(bnum, cnum, vnum, vtxt))
+        if not slides:
+            return
+        self.current_source_type = "text"
+        self.text_file_path = ""
+        self.media_slides = []
+        self.media_notes = []
+        self.media_slide_index = -1
+        self.paragraphs = slides
+        self.paragraph_index = -1
+        self._clear_paragraphs_unsaved()
+        bname = bible_engine.book_name_for(bnum, bible.lang)
+        try:
+            self.lbl_txt_file.setText(f"📖 {bible.display_name} · {bname} {cnum}")
+        except RuntimeError:
+            pass
+        if hasattr(self, "para_tab"):
+            self.para_tab.setCurrentIndex(0)
+        self._rebuild_paragraph_list()
+        idx = max(0, min(start_index, len(slides) - 1))
+        self._broadcast_paragraph(idx)
+        self.statusBar().showMessage(
+            self.t("bible_status_loaded", bible.display_name, bname, cnum, len(slides)), 3500
+        )
+
+    def _bible_send_selected(self):
+        """Ctrl/Shift로 선택한 절(선택이 없으면 현재 장 전체)을 한 절씩 송출 목록으로 불러온다."""
+        selected = self.list_bible_verses.selectedItems()
+        if not selected:
+            selected = [self.list_bible_verses.item(i) for i in range(self.list_bible_verses.count())]
+        if not selected:
+            return
+        self._bible_load_and_broadcast(selected, start_index=0)
+
+    def _on_bible_verse_double_clicked(self, item: QListWidgetItem):
+        """절을 더블클릭하면 그 절을 바로 송출한다 (여러 절이 선택돼 있으면 그 절들 중 클릭한 절부터)."""
+        selected = self.list_bible_verses.selectedItems()
+        if item in selected and len(selected) > 1:
+            ordered = sorted(
+                selected,
+                key=lambda it: (it.data(Qt.ItemDataRole.UserRole) or (0, ""))[0],
+            )
+            start_idx = ordered.index(item)
+            self._bible_load_and_broadcast(ordered, start_index=start_idx)
+        else:
+            self._bible_load_and_broadcast([item], start_index=0)
 
     # ------------------------------------------------------------------
     # 애니메이션 모드 (실제 파워포인트 슬라이드쇼)
