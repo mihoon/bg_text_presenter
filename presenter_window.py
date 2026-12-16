@@ -653,12 +653,15 @@ class PresenterWindow(QWidget):
     def _apply_geometry(self):
         """현재 상태(전체채움/창모드)에 맞게 창 크기와 위치를 적용한다."""
         if self.fill_screen and self.target_screen is not None:
+            geo = self.target_screen.geometry()
             # 네이티브 핸들 생성 후 스크린 지정 (Windows에서 setScreen이 적용되도록)
             handle = self.windowHandle()
             if handle is not None:
                 handle.setScreen(self.target_screen)
             self.setScreen(self.target_screen)
-            self.setGeometry(self.target_screen.geometry())
+            self.move(geo.topLeft())
+            self.resize(geo.size())
+            self.setGeometry(geo)
         elif self.target_screen is not None:
             # 창 모드: 대상 화면 중앙에 배치
             geo = self.target_screen.geometry()
@@ -677,12 +680,7 @@ class PresenterWindow(QWidget):
         """표시할 모니터 지정"""
         self.target_screen = screen
         if screen is not None and self.fill_screen and self.isVisible():
-            handle = self.windowHandle()
-            if handle is not None:
-                handle.setScreen(screen)
-            self.setScreen(screen)
-            self.setGeometry(screen.geometry())
-            self.update()
+            self._apply_geometry()
 
     def set_fill_screen(self, enabled: bool):
         """True: 화면 전체를 프레임 없는 창으로 채움 / False: 일반 창"""

@@ -4630,13 +4630,18 @@ class MainWindow(QMainWindow):
 
     def _remember_show_screen(self, screen):
         """지금 듀얼 송출에 쓰고 있는 모니터를 기억해 둔다 (HDMI가 빠졌다 다시
-        꽂혔을 때 같은 모니터가 돌아오면 자동으로 복귀시키기 위함)"""
+        꽂혔을 때 자동으로 복귀시키기 위함)"""
         try:
             name = screen.name() if screen is not None else ""
         except Exception:
             name = ""
         if name:
             self._show_screen_name = name
+        try:
+            primary = QGuiApplication.primaryScreen()
+            self._show_screen_was_secondary = (screen is not None and screen is not primary)
+        except Exception:
+            self._show_screen_was_secondary = False
 
     # ------------------------------------------------------------------
     # 모니터 연결/해제 감지 (HDMI 뽑았다 다시 꽂았을 때 자동 복귀)
@@ -4648,45 +4653,102 @@ class MainWindow(QMainWindow):
             name = screen.name()
         except Exception:
             name = ""
-        was_our_screen = bool(name) and name == getattr(self, "_show_screen_name", "")
+        was_our_screen = (
+            getattr(self.presenter, "target_screen", None) is screen
+            or (bool(name) and name == getattr(self, "_show_screen_name", ""))
+        )
         # 이 QScreen 객체는 곧 파괴되므로, 나중에 잘못 건드리지 않도록 참조를 비운다
         if getattr(self.presenter, "target_screen", None) is screen:
             self.presenter.target_screen = None
-        if was_our_screen and getattr(self, "btn_toggle_window", None) is not None:
-            self._show_screen_pending_restore = self.btn_toggle_window.isChecked() and self.presenter.fill_screen
-            print(f"[모니터] 송출에 쓰던 모니터({name})의 연결이 끊겼습니다")
+        if was_our_screen:
+            btn_checked = (
+                getattr(self, "btn_toggle_window", None) is not None
+                and self.btn_toggle_window.isChecked()
+            )
+            was_active = btn_checked or self.presenter.isVisible()
+            self._show_screen_pending_restore = bool(was_active and self.presenter.fill_screen)
+            print(f"[모니터] 송출에 쓰던 모니터({name})의 연결이 끊겼습니다 (복귀 대기={self._show_screen_pending_restore})")
         # 화면 개수가 실제로 바뀐 뒤(다음 이벤트 루프)에 콤보박스를 갱신한다
         QTimer.singleShot(0, self._load_screens)
 
     def _on_screen_added(self, screen):
-        """모니터가 새로 연결됐다. 방금 전까지 쓰던 모니터가 다시 꽂힌 거라면
-        듀얼 송출을 자동으로 복귀시킨다."""
-        QTimer.singleShot(0, lambda: self._handle_screen_added(screen))
+        """모니터가 새로 연결됐다. 방금 전까지 쓰던 모니터(또는 외부 보조 모니터)가
+        다시 꽂힌 거라면 듀얼 송출을 자동으로 복귀시킨다.
+
+        Windows는 HDMI/USB-C 재연결 직후 디스플레이 좌표와 DPI를 확정하는 데 잠시
+        시간이 걸리고, 모니터 이름(DISPLAY2 → DISPLAY3 등)이 바뀔 수도 있다.
+        """
+        # 즉시 콤보박스 갱신 후, Windows 디스플레이 배치가 안정된 뒤 송출 창을 이동한다
+        QTimer.singleShot(250, lambda s=screen: self._handle_screen_added(s))
 
     def _handle_screen_added(self, screen):
         self._load_screens()
+        screens = QGuiApplication.screens()
+        if not screens:
+            return
         try:
             name = screen.name()
         except Exception:
             name = ""
-        if not (name and name == getattr(self, "_show_screen_name", "")
-                and getattr(self, "_show_screen_pending_restore", False)):
+        try:
+            primary = QGuiApplication.primaryScreen()
+            is_secondary = (screen is not primary)
+        except Exception:
+            is_secondary = len(screens) > 1
+
+        pending = bool(getattr(self, "_show_screen_pending_restore", False))
+        exact_match = bool(name) and name == getattr(self, "_show_screen_name", "")
+        # 1) 복귀 대기 중이면: 같은 이름이거나 새로 붙은 보조 모니터로 즉시 복귀
+        #    (Windows 재연결 시 \\.\DISPLAY 번호가 바뀌어도 복귀되도록)
+        # 2) 복귀 대기 플래그가 없더라도, 보조 모니터를 쓰던 상태에서 target_screen이 비어 있고
+        #    보조 모니터가 새로 연결된 경우에도 복귀
+        should_restore = False
+        if pending and (exact_match or is_secondary or len(screens) > 1):
+            should_restore = True
+        elif (getattr(self, "_show_screen_was_secondary", False)
+              and getattr(self.presenter, "target_screen", None) is None
+              and is_secondary
+              and self.presenter.fill_screen):
+            should_restore = True
+
+        if not should_restore:
             return
-        self._show_screen_pending_restore = False
-        screens = QGuiApplication.screens()
+
+        target_idx = -1
         for idx, scr in enumerate(screens):
             try:
-                same = scr is screen or scr.name() == name
+                if scr is screen or (name and scr.name() == name):
+                    target_idx = idx
+                    break
             except Exception:
-                same = False
-            if same:
-                self.combo_screens.blockSignals(True)
-                self.combo_screens.setCurrentIndex(idx)
-                self.combo_screens.blockSignals(False)
-                print(f"[모니터] 쓰던 모니터({name})가 다시 연결되어 듀얼 송출을 복귀합니다")
-                self._show_presenter_fullscreen(idx)
-                self._update_preview_aspect()
-                break
+                continue
+        if target_idx < 0 and len(screens) > 1:
+            target_idx = 1
+        if target_idx < 0:
+            return
+
+        self._show_screen_pending_restore = False
+        self.combo_screens.blockSignals(True)
+        self.combo_screens.setCurrentIndex(target_idx)
+        self.combo_screens.blockSignals(False)
+        print(f"[모니터] 모니터({name or target_idx + 1})가 다시 연결되어 듀얼 송출을 복귀합니다")
+        self._show_presenter_fullscreen(target_idx)
+        self.presenter.raise_()
+        self._update_preview_aspect()
+        # Windows DWM이 재연결 직후 창 좌표를 한 번 더 보정하는 경우가 있어 잠시 뒤 한 번 더 맞춘다
+        QTimer.singleShot(500, lambda i=target_idx: self._reapply_restored_screen(i))
+
+    def _reapply_restored_screen(self, index: int):
+        screens = QGuiApplication.screens()
+        if not (0 <= index < len(screens)):
+            return
+        if not self.presenter.fill_screen:
+            return
+        if self.combo_screens.currentIndex() != index:
+            return
+        self.presenter.set_target_screen(screens[index])
+        self.presenter._apply_geometry()
+        self._update_preview_aspect()
 
     def _toggle_presenter_window(self, checked):
         if checked:
