@@ -20,18 +20,21 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from thumbnail_utils import load_display_pixmap
-from text_engine import has_style_tags, parse_styled_runs, strip_style_tags
+from text_engine import (
+    has_style_tags, has_line_align_tags, parse_styled_runs, split_line_align, strip_style_tags,
+)
 
 
 class TextStyle:
-    """텍스트 표시 스타일 (글꼴/크기/색상/테두리)"""
+    """텍스트 표시 스타일 (글꼴/크기/색상/테두리/정렬)"""
 
     VALIGNS = ("top", "center", "bottom")
+    HALIGNS = ("left", "center", "right")
     MAX_MARGIN = 45          # 위/아래 여백 최대 (화면 높이의 %)
 
     def __init__(self, font_family="Malgun Gothic", size=48,
                  color=None, border_enabled=True, border_width=3, border_color=None,
-                 valign="center", margin_top=5, margin_bottom=5):
+                 valign="center", margin_top=5, margin_bottom=5, halign="center"):
         self.font_family = font_family
         self.size = size
         self.color = color if color is not None else QColor("#FFFFFF")
@@ -40,6 +43,8 @@ class TextStyle:
         self.border_color = border_color if border_color is not None else QColor("#000000")
         # 세로 위치: "top"(위) / "center"(가운데) / "bottom"(아래)
         self.valign = valign if valign in self.VALIGNS else "center"
+        # 가로 정렬: "left"(왼쪽) / "center"(가운데) / "right"(오른쪽)
+        self.halign = halign if halign in self.HALIGNS else "center"
         # 위/아래 여백 - 화면 높이에 대한 비율(%). 모니터 해상도가 달라도 같은 자리에 온다
         self.margin_top = max(0, min(self.MAX_MARGIN, int(margin_top)))
         self.margin_bottom = max(0, min(self.MAX_MARGIN, int(margin_bottom)))
@@ -134,31 +139,45 @@ def _resolve_run_font(style: TextStyle, size_spec, scale: float) -> QFont:
     return f
 
 
-def _wrap_styled_lines(runs: list, style: TextStyle, scale: float, max_width: int) -> list:
-    """인라인 스타일 조각 리스트를 단어 단위로 줄바꿈한다.
+def _line_x_for_align(rect, line_w: float, margin_ratio: float, align: str) -> float:
+    """가로 정렬(left/center/right)에 따른 줄의 시작 x 좌표를 계산한다."""
+    pad = rect.width() * margin_ratio
+    if align == "left":
+        return float(rect.left()) + pad
+    if align == "right":
+        return max(float(rect.left()) + pad, float(rect.left() + rect.width()) - pad - float(line_w))
+    return float(rect.left()) + max(0.0, (rect.width() - float(line_w)) / 2.0)
 
-    반환: 각 줄은 [(text, QFont, QFontMetrics, QColor), ...] 리스트.
+
+def _wrap_styled_lines(text: str, style: TextStyle, scale: float, max_width: int) -> list:
+    """인라인 스타일·줄 정렬 태그가 포함된 텍스트를 단어 단위로 줄바꿈한다.
+
+    반환: 각 줄은 ([(text, QFont, QFontMetrics, QColor), ...], width, ascent, line_h, align) 튜플.
     """
     base_font = _resolve_run_font(style, None, scale)
     base_fm = QFontMetrics(base_font)
+    default_halign = getattr(style, "halign", "center")
 
-    # 1) 하드 줄바꿈(\n) 기준으로 분리
-    hard_lines = [[]]
-    for seg_text, color_str, size_spec in runs:
-        color = _resolve_run_color(color_str, style.color)
-        font = _resolve_run_font(style, size_spec, scale)
-        fm = QFontMetrics(font)
-        parts = seg_text.split("\n")
-        for idx, part in enumerate(parts):
-            if idx > 0:
-                hard_lines.append([])
-            if part:
-                hard_lines[-1].append((part, font, fm, color))
+    # 1) 하드 줄바꿈(\n) 기준으로 분리하고 각 줄의 [align=...] 및 인라인 서식 추출
+    hard_lines = []  # [(align, [(text_part, font, fm, color), ...])]
+    for raw_line in text.split("\n"):
+        line_align, clean_line = split_line_align(raw_line)
+        eff_align = line_align or default_halign
+        runs = parse_styled_runs(clean_line)
+        spans = []
+        for seg_text, color_str, size_spec in runs:
+            if not seg_text:
+                continue
+            color = _resolve_run_color(color_str, style.color)
+            font = _resolve_run_font(style, size_spec, scale)
+            fm = QFontMetrics(font)
+            spans.append((seg_text, font, fm, color))
+        hard_lines.append((eff_align, spans))
 
-    wrapped_lines = []
-    for hline in hard_lines:
+    wrapped_lines = []  # [(align, spans)]
+    for eff_align, hline in hard_lines:
         if not hline:
-            wrapped_lines.append([])
+            wrapped_lines.append((eff_align, []))
             continue
 
         # 2) 공백과 비공백 단어 단위로 토큰화 (단어 중간에 색/크기가 바뀌어도 한 단어로 묶음)
@@ -205,7 +224,7 @@ def _wrap_styled_lines(runs: list, style: TextStyle, scale: float, max_width: in
             if word_w > max_width:
                 # 폭을 넘는 긴 단어: 현재 줄 마무리 후 글자 단위로 분할
                 if cur_line:
-                    wrapped_lines.append(cur_line)
+                    wrapped_lines.append((eff_align, cur_line))
                     cur_line = []
                     cur_w = 0
                 pending_space = []
@@ -214,7 +233,7 @@ def _wrap_styled_lines(runs: list, style: TextStyle, scale: float, max_width: in
                     for ch in sub_t:
                         cw = sub_fm.horizontalAdvance(ch)
                         if cur_line and cur_w + cw > max_width:
-                            wrapped_lines.append(cur_line)
+                            wrapped_lines.append((eff_align, cur_line))
                             cur_line = [(ch, sub_f, sub_fm, sub_c)]
                             cur_w = cw
                         else:
@@ -238,39 +257,38 @@ def _wrap_styled_lines(runs: list, style: TextStyle, scale: float, max_width: in
                 pending_space = []
                 pending_space_w = 0
             else:
-                wrapped_lines.append(cur_line)
+                wrapped_lines.append((eff_align, cur_line))
                 cur_line = list(spans)
                 cur_w = word_w
                 pending_space = []
                 pending_space_w = 0
 
-        wrapped_lines.append(cur_line)
+        wrapped_lines.append((eff_align, cur_line))
 
-    # 각 줄의 메트릭 계산 (width, ascent, line_h)
+    # 각 줄의 메트릭 계산 (spans, width, ascent, line_h, align)
     result = []
-    for spans in wrapped_lines:
+    for eff_align, spans in wrapped_lines:
         if not spans:
-            result.append(([], 0, base_fm.ascent(), base_fm.lineSpacing()))
+            result.append(([], 0, base_fm.ascent(), base_fm.lineSpacing(), eff_align))
         else:
             w = sum(fm.horizontalAdvance(t) for t, _, fm, _ in spans)
             ascent = max(fm.ascent() for _, _, fm, _ in spans)
             line_h = max(fm.lineSpacing() for _, _, fm, _ in spans)
-            result.append((spans, w, ascent, line_h))
+            result.append((spans, w, ascent, line_h, eff_align))
     return result
 
 
 def _draw_styled_text_overlay(painter: QPainter, rect, text: str, style: TextStyle, margin_ratio=0.06):
-    """인라인 스타일 태그([color=...], [size=...])가 포함된 텍스트를 그린다."""
-    runs = parse_styled_runs(text)
-    if not runs:
-        return
+    """인라인 스타일([color=...], [size=...]) 또는 줄별 정렬([align=...])이 포함된 텍스트를 그린다."""
     max_w = max(50, int(rect.width() * (1 - 2 * margin_ratio)))
     area_top, area_h = text_area(rect, style)
 
     base_pt = max(10.0, float(style.size))
     scale = 1.0
-    lines = _wrap_styled_lines(runs, style, scale, max_w)
-    total_h = sum(lh for _, _, _, lh in lines)
+    lines = _wrap_styled_lines(text, style, scale, max_w)
+    if not lines:
+        return
+    total_h = sum(lh for _, _, _, lh, _ in lines)
 
     while total_h > area_h and base_pt * scale > 10.0:
         next_pt = max(10.0, base_pt * scale - 2.0)
@@ -278,8 +296,8 @@ def _draw_styled_text_overlay(painter: QPainter, rect, text: str, style: TextSty
         if new_scale >= scale - 1e-4:
             break
         scale = new_scale
-        lines = _wrap_styled_lines(runs, style, scale, max_w)
-        total_h = sum(lh for _, _, _, lh in lines)
+        lines = _wrap_styled_lines(text, style, scale, max_w)
+        total_h = sum(lh for _, _, _, lh, _ in lines)
 
     valign = getattr(style, "valign", "center")
     if valign == "top":
@@ -299,9 +317,9 @@ def _draw_styled_text_overlay(painter: QPainter, rect, text: str, style: TextSty
                    Qt.PenStyle.SolidLine,
                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
 
-    for spans, line_w, ascent, line_h in lines:
+    for spans, line_w, ascent, line_h, line_align in lines:
         if spans:
-            x = float(rect.left()) + max(0.0, (rect.width() - line_w) / 2.0)
+            x = _line_x_for_align(rect, line_w, margin_ratio, line_align)
             baseline = float(y + ascent)
             if pen is not None:
                 cx = x
@@ -323,15 +341,15 @@ def _draw_styled_text_overlay(painter: QPainter, rect, text: str, style: TextSty
 
 
 def draw_text_overlay(painter: QPainter, rect, text: str, style: TextStyle, margin_ratio=0.06):
-    """테두리(외곽선) 있는 텍스트를 가로 가운데에, 세로는 위/가운데/아래 중 고른 곳에 그린다.
+    """테두리(외곽선) 있는 텍스트를 가로(왼쪽/가운데/오른쪽), 세로(위/가운데/아래) 정렬로 그린다.
 
     위/아래 여백(화면 높이의 %)을 뺀 영역 안에 놓으며, 전체 텍스트가 그 영역에
     들어오지 않으면 글자 크기를 자동으로 줄인다.
-    [color=...], [size=...] 인라인 서식 태그가 있으면 구간별 색상·크기로 렌더링한다.
+    [color=...], [size=...], [align=...] 태그가 있으면 구간별 서식·줄별 정렬로 렌더링한다.
     """
     if not text or not strip_style_tags(text).strip():
         return
-    if has_style_tags(text):
+    if has_style_tags(text) or has_line_align_tags(text):
         _draw_styled_text_overlay(painter, rect, text, style, margin_ratio=margin_ratio)
         return
     font = style.make_font()
@@ -356,13 +374,14 @@ def draw_text_overlay(painter: QPainter, rect, text: str, style: TextStyle, marg
     else:
         y = area_top + (area_h - total_h) / 2
     y = int(max(rect.top(), y))
+    halign = getattr(style, "halign", "center")
 
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
     for line in lines:
         w = fm.horizontalAdvance(line)
-        x = int(rect.left() + max(0, (rect.width() - w) / 2))
+        x = int(_line_x_for_align(rect, w, margin_ratio, halign))
         baseline = y + fm.ascent()
         path = QPainterPath()
         path.addText(QPointF(x, baseline), font, line)

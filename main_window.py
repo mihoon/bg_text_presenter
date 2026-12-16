@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt, QSize, QThreadPool, QSettings, Slot, QRect, QRect
 from PySide6.QtCore import QFileSystemWatcher
 from PySide6.QtGui import (
     QIcon, QPixmap, QImage, QColor, QPainter, QFont, QFontMetrics, QGuiApplication, QFontDatabase,
-    QPen, QBrush, QPainterPath, QCursor, QTextCharFormat, QTextFormat,
+    QPen, QBrush, QPainterPath, QCursor, QTextCharFormat, QTextBlockFormat, QTextFormat,
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter,
@@ -37,7 +37,9 @@ from thumbnail_utils import (
     scan_folder_images, image_has_transparency, is_video_file, image_is_readable,
     load_display_pixmap, forget_thumbnails, runtime_info,
 )
-from text_engine import load_text_file, join_paragraphs, split_paragraphs, strip_style_tags, parse_styled_runs
+from text_engine import (
+    load_text_file, join_paragraphs, split_paragraphs, strip_style_tags, parse_styled_runs, split_line_align,
+)
 from music_player import MusicController, MUSIC_EXTS
 import image_notes
 import mix_bundle
@@ -253,6 +255,11 @@ TRANSLATIONS = {
         "text_color": "글자 색",
         "text_border": "글자 테두리",
         "text_valign": "세로 위치",
+        "text_halign": "가로 정렬",
+        "halign_left": "왼쪽",
+        "halign_center": "가운데",
+        "halign_right": "오른쪽",
+        "halign_tip": "텍스트의 기본 가로 정렬 (왼쪽 / 가운데 / 오른쪽)",
         "valign_top": "위",
         "valign_center": "가운데",
         "valign_bottom": "아래",
@@ -348,7 +355,10 @@ TRANSLATIONS = {
         "inline_size_apply": "적용",
         "inline_size_tip": "드래그로 선택한 글자만 이 크기(pt)로 바꿉니다",
         "inline_clear_btn": "✕ 서식 지우기",
-        "inline_clear_tip": "선택한 글자(선택 없으면 전체)의 부분 색상·크기를 원래대로 되돌립니다",
+        "inline_clear_tip": "선택한 글자(선택 없으면 전체)의 부분 색상·크기·줄 정렬을 원래대로 되돌립니다",
+        "inline_align_left_tip": "커서가 있는 줄(또는 선택한 줄)을 왼쪽 정렬",
+        "inline_align_center_tip": "커서가 있는 줄(또는 선택한 줄)을 가운데 정렬",
+        "inline_align_right_tip": "커서가 있는 줄(또는 선택한 줄)을 오른쪽 정렬",
 
         # --- 본문 동영상 (라이브러리) ---
         "video_play": "▶ 재생",
@@ -616,6 +626,11 @@ TRANSLATIONS = {
         "text_color": "Text Color",
         "text_border": "Outline",
         "text_valign": "Position",
+        "text_halign": "Alignment",
+        "halign_left": "Left",
+        "halign_center": "Center",
+        "halign_right": "Right",
+        "halign_tip": "Default horizontal text alignment (left / center / right)",
         "valign_top": "Top",
         "valign_center": "Middle",
         "valign_bottom": "Bottom",
@@ -711,7 +726,10 @@ TRANSLATIONS = {
         "inline_size_apply": "Apply",
         "inline_size_tip": "Change font size (pt) of the selected text only",
         "inline_clear_btn": "✕ Clear style",
-        "inline_clear_tip": "Reset inline color/size on selection (or all text if nothing is selected)",
+        "inline_clear_tip": "Reset inline color/size/alignment on selection (or all text if nothing is selected)",
+        "inline_align_left_tip": "Align current/selected line(s) left",
+        "inline_align_center_tip": "Align current/selected line(s) center",
+        "inline_align_right_tip": "Align current/selected line(s) right",
 
         # --- content video (library) ---
         "video_play": "▶ Play",
@@ -1427,7 +1445,16 @@ class PreviewWidget(QWidget):
 
 PROP_INLINE_COLOR = int(QTextFormat.Property.UserProperty) + 1
 PROP_INLINE_SIZE = int(QTextFormat.Property.UserProperty) + 2
+PROP_LINE_ALIGN = int(QTextFormat.Property.UserProperty) + 3
 _EDITOR_DEFAULT_FG = QColor("#f5f5f5")
+
+
+def _qt_align_for(align: str):
+    if align == "left":
+        return Qt.AlignmentFlag.AlignLeft
+    if align == "right":
+        return Qt.AlignmentFlag.AlignRight
+    return Qt.AlignmentFlag.AlignHCenter
 
 
 def _inline_size_to_editor_pt(size_str: str, editor_base_pt: float, presenter_base_pt: float) -> float:
@@ -1448,8 +1475,9 @@ def _inline_size_to_editor_pt(size_str: str, editor_base_pt: float, presenter_ba
 
 
 def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
-                                 editor_base_pt: float = None, presenter_base_pt: float = 48.0):
-    """[color=...], [size=...] 태그가 담긴 텍스트를 편집창에 실제 색상·크기로 표시한다."""
+                                 editor_base_pt: float = None, presenter_base_pt: float = 48.0,
+                                 default_halign: str = "center"):
+    """[color=...], [size=...], [align=...] 태그가 담긴 텍스트를 편집창에 실제 서식으로 표시한다."""
     if editor_base_pt is None:
         ed_pt = editor.font().pointSize()
         editor_base_pt = float(ed_pt if ed_pt > 0 else 16)
@@ -1457,30 +1485,40 @@ def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
     try:
         editor.clear()
         cursor = editor.textCursor()
-        runs = parse_styled_runs(raw_text or "")
-        for seg_text, color_str, size_spec in runs:
-            fmt = QTextCharFormat()
-            if color_str:
-                c = QColor(color_str)
-                if c.isValid():
-                    fmt.setForeground(c)
-                    fmt.setProperty(PROP_INLINE_COLOR, color_str)
+        raw_lines = (raw_text or "").split("\n")
+        for line_idx, raw_line in enumerate(raw_lines):
+            if line_idx > 0:
+                cursor.insertBlock()
+            line_align, clean_line = split_line_align(raw_line)
+            bfmt = QTextBlockFormat()
+            bfmt.setProperty(PROP_LINE_ALIGN, line_align or "")
+            bfmt.setAlignment(_qt_align_for(line_align or default_halign))
+            cursor.setBlockFormat(bfmt)
+
+            runs = parse_styled_runs(clean_line)
+            for seg_text, color_str, size_spec in runs:
+                fmt = QTextCharFormat()
+                if color_str:
+                    c = QColor(color_str)
+                    if c.isValid():
+                        fmt.setForeground(c)
+                        fmt.setProperty(PROP_INLINE_COLOR, color_str)
+                    else:
+                        fmt.setForeground(_EDITOR_DEFAULT_FG)
+                        fmt.setProperty(PROP_INLINE_COLOR, "")
                 else:
                     fmt.setForeground(_EDITOR_DEFAULT_FG)
                     fmt.setProperty(PROP_INLINE_COLOR, "")
-            else:
-                fmt.setForeground(_EDITOR_DEFAULT_FG)
-                fmt.setProperty(PROP_INLINE_COLOR, "")
 
-            if size_spec is not None:
-                kind, val = size_spec
-                size_str = f"{int(round(val * 100))}%" if kind == "pct" else str(int(round(val)))
-                fmt.setProperty(PROP_INLINE_SIZE, size_str)
-                fmt.setFontPointSize(_inline_size_to_editor_pt(size_str, editor_base_pt, presenter_base_pt))
-            else:
-                fmt.setProperty(PROP_INLINE_SIZE, "")
-                fmt.setFontPointSize(float(editor_base_pt))
-            cursor.insertText(seg_text, fmt)
+                if size_spec is not None:
+                    kind, val = size_spec
+                    size_str = f"{int(round(val * 100))}%" if kind == "pct" else str(int(round(val)))
+                    fmt.setProperty(PROP_INLINE_SIZE, size_str)
+                    fmt.setFontPointSize(_inline_size_to_editor_pt(size_str, editor_base_pt, presenter_base_pt))
+                else:
+                    fmt.setProperty(PROP_INLINE_SIZE, "")
+                    fmt.setFontPointSize(float(editor_base_pt))
+                cursor.insertText(seg_text, fmt)
         cursor.movePosition(cursor.MoveOperation.Start)
         editor.setTextCursor(cursor)
     finally:
@@ -1488,7 +1526,7 @@ def load_styled_text_into_editor(editor: QTextEdit, raw_text: str,
 
 
 def export_styled_text_from_editor(editor: QTextEdit) -> str:
-    """편집창의 실제 서식(색상·크기)을 [color=...], [size=...] 태그 텍스트로 변환한다.
+    """편집창의 실제 서식(색상·크기·줄 정렬)을 인라인 태그 텍스트로 변환한다.
 
     서식이 전혀 없는 일반 글자는 태그 없이 순수 텍스트 그대로 반환한다.
     """
@@ -1521,7 +1559,11 @@ def export_styled_text_from_editor(editor: QTextEdit) -> str:
             if col:
                 piece = f"[color={col}]{piece}[/color]"
             out.append(piece)
-        lines.append("".join(out))
+        line_text = "".join(out)
+        line_align = str(block.blockFormat().property(PROP_LINE_ALIGN) or "").strip().lower()
+        if line_align in ("left", "center", "right"):
+            line_text = f"[align={line_align}]{line_text}"
+        lines.append(line_text)
         block = block.next()
     return "\n".join(lines)
 
@@ -1595,8 +1637,23 @@ def _apply_editor_inline_size(editor: QTextEdit, pt: int, presenter_base_pt: flo
     editor.setFocus()
 
 
-def _clear_editor_inline_tags(editor: QTextEdit):
-    """선택 영역(선택이 없으면 전체)의 부분 색상·크기를 기본 서식으로 되돌린다 (Ctrl+Z 지원)."""
+def _apply_editor_line_align(editor: QTextEdit, align: str):
+    """커서가 있는 줄(또는 드래그 선택한 모든 줄)의 정렬을 실제로 변경한다."""
+    if align not in ("left", "center", "right"):
+        return
+    bfmt = QTextBlockFormat()
+    bfmt.setAlignment(_qt_align_for(align))
+    bfmt.setProperty(PROP_LINE_ALIGN, align)
+    cursor = editor.textCursor()
+    cursor.beginEditBlock()
+    cursor.mergeBlockFormat(bfmt)
+    cursor.endEditBlock()
+    editor.setTextCursor(cursor)
+    editor.setFocus()
+
+
+def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center"):
+    """선택 영역(선택이 없으면 전체)의 부분 색상·크기·줄 정렬을 기본 서식으로 되돌린다 (Ctrl+Z 지원)."""
     ed_pt = editor.font().pointSize()
     ed_base = float(ed_pt if ed_pt > 0 else 16)
     fmt = QTextCharFormat()
@@ -1605,16 +1662,22 @@ def _clear_editor_inline_tags(editor: QTextEdit):
     fmt.setProperty(PROP_INLINE_COLOR, "")
     fmt.setProperty(PROP_INLINE_SIZE, "")
 
+    bfmt = QTextBlockFormat()
+    bfmt.setAlignment(_qt_align_for(default_halign))
+    bfmt.setProperty(PROP_LINE_ALIGN, "")
+
     cursor = editor.textCursor()
     if cursor.hasSelection():
         cursor.beginEditBlock()
         cursor.mergeCharFormat(fmt)
+        cursor.mergeBlockFormat(bfmt)
         cursor.endEditBlock()
         editor.setTextCursor(cursor)
     else:
         cursor.select(cursor.SelectionType.Document)
         cursor.beginEditBlock()
         cursor.mergeCharFormat(fmt)
+        cursor.mergeBlockFormat(bfmt)
         cursor.endEditBlock()
         cursor.clearSelection()
         editor.setTextCursor(cursor)
@@ -1634,11 +1697,12 @@ class InlineStyleToolbar(QWidget):
     )
 
     def __init__(self, editor: QTextEdit, lang: str = "ko", default_size: int = 72,
-                 base_size_getter=None, parent=None):
+                 base_size_getter=None, default_halign_getter=None, parent=None):
         super().__init__(parent)
         self._editor = editor
         self._last_color = QColor("#FFD700")
         self._base_size_getter = base_size_getter
+        self._default_halign_getter = default_halign_getter
         t = TRANSLATIONS.get(lang, TRANSLATIONS["ko"])
 
         row = QHBoxLayout(self)
@@ -1694,11 +1758,24 @@ class InlineStyleToolbar(QWidget):
         self.btn_size_apply.clicked.connect(lambda _=False: self.apply_size())
         row.addWidget(self.btn_size_apply)
 
+        row.addSpacing(8)
+        self._align_btns = {}
+        for key, symbol in (("left", "⬅"), ("center", "⬌"), ("right", "➡")):
+            abtn = QPushButton(symbol)
+            abtn.setFixedWidth(30)
+            abtn.setToolTip(t[f"inline_align_{key}_tip"])
+            abtn.setStyleSheet(btn_style)
+            abtn.clicked.connect(lambda _=False, k=key: self.apply_line_align(k))
+            row.addWidget(abtn)
+            self._align_btns[key] = abtn
+
         row.addSpacing(6)
         self.btn_clear = QPushButton(t["inline_clear_btn"])
         self.btn_clear.setToolTip(t["inline_clear_tip"])
         self.btn_clear.setStyleSheet(btn_style)
-        self.btn_clear.clicked.connect(lambda _=False: _clear_editor_inline_tags(self._editor))
+        self.btn_clear.clicked.connect(
+            lambda _=False: _clear_editor_inline_tags(self._editor, self._default_halign())
+        )
         row.addWidget(self.btn_clear)
 
         row.addStretch(1)
@@ -1711,6 +1788,16 @@ class InlineStyleToolbar(QWidget):
                 pass
         return 48.0
 
+    def _default_halign(self) -> str:
+        if callable(self._default_halign_getter):
+            try:
+                v = str(self._default_halign_getter() or "center")
+                if v in ("left", "center", "right"):
+                    return v
+            except Exception:
+                pass
+        return "center"
+
     def retranslate(self, lang: str):
         t = TRANSLATIONS.get(lang, TRANSLATIONS["ko"])
         self.lbl_title.setText(t["inline_style_label"])
@@ -1722,6 +1809,8 @@ class InlineStyleToolbar(QWidget):
         self.spin_size.setToolTip(t["inline_size_tip"])
         self.btn_size_apply.setText(t["inline_size_apply"])
         self.btn_size_apply.setToolTip(t["inline_size_tip"])
+        for key, abtn in self._align_btns.items():
+            abtn.setToolTip(t[f"inline_align_{key}_tip"])
         self.btn_clear.setText(t["inline_clear_btn"])
         self.btn_clear.setToolTip(t["inline_clear_tip"])
 
@@ -1737,6 +1826,9 @@ class InlineStyleToolbar(QWidget):
     def apply_size(self, pt: int = None):
         size_val = self.spin_size.value() if (pt is None or isinstance(pt, bool)) else int(pt)
         _apply_editor_inline_size(self._editor, size_val, presenter_base_pt=self._presenter_base_pt())
+
+    def apply_line_align(self, align: str):
+        _apply_editor_line_align(self._editor, align)
 
 
 class TextEditDialog(QDialog):
@@ -1783,8 +1875,9 @@ class TextEditDialog(QDialog):
         f = QFont("Consolas" if "Consolas" in QFontDatabase.families() else "Malgun Gothic", 16)
         self.editor.setFont(f)
 
-        # 선택 텍스트 부분 서식(색상/크기) 도구 모음 (위지윅 표시)
+        # 선택 텍스트 부분 서식(색상/크기/줄 정렬) 도구 모음 (위지윅 표시)
         self._presenter_base_pt = 48.0
+        self._default_halign = getattr(parent, "_text_halign", "center") if parent is not None else "center"
         default_size = 72
         if parent is not None and hasattr(parent, "size_spin"):
             try:
@@ -1796,10 +1889,13 @@ class TextEditDialog(QDialog):
         load_styled_text_into_editor(
             self.editor, self.current_para,
             editor_base_pt=16.0, presenter_base_pt=self._presenter_base_pt,
+            default_halign=self._default_halign,
         )
         self.inline_style_bar = InlineStyleToolbar(
             self.editor, lang=lang, default_size=default_size,
-            base_size_getter=lambda: self._presenter_base_pt, parent=self,
+            base_size_getter=lambda: self._presenter_base_pt,
+            default_halign_getter=lambda: self._default_halign,
+            parent=self,
         )
         layout.addWidget(self.inline_style_bar)
         layout.addWidget(self.editor, 1)
@@ -1835,11 +1931,13 @@ class TextEditDialog(QDialog):
             load_styled_text_into_editor(
                 self.editor, self.current_para,
                 editor_base_pt=ed_pt, presenter_base_pt=self._presenter_base_pt,
+                default_halign=self._default_halign,
             )
         else:
             load_styled_text_into_editor(
                 self.editor, self.all_text,
                 editor_base_pt=ed_pt, presenter_base_pt=self._presenter_base_pt,
+                default_halign=self._default_halign,
             )
 
     def _on_font_size_changed(self, size):
@@ -2660,6 +2758,11 @@ class MainWindow(QMainWindow):
             self.lbl_style_color.setText(self.t("text_color"))
         if hasattr(self, "chk_border"):
             self.chk_border.setText(self.t("text_border"))
+        if hasattr(self, "halign_buttons"):
+            self.lbl_halign.setText(self.t("text_halign"))
+            for key, btn in self.halign_buttons.items():
+                btn.setText(self.t(f"halign_{key}"))
+                btn.setToolTip(self.t("halign_tip"))
         if hasattr(self, "valign_buttons"):
             self.lbl_valign.setText(self.t("text_valign"))
             for key, btn in self.valign_buttons.items():
@@ -3388,6 +3491,7 @@ class MainWindow(QMainWindow):
         self.direct_inline_style_bar = InlineStyleToolbar(
             self.txt_direct_input, lang=self.current_lang, default_size=72,
             base_size_getter=lambda: self.size_spin.value() if hasattr(self, "size_spin") else 48,
+            default_halign_getter=lambda: getattr(self, "_text_halign", "center"),
             parent=self,
         )
         direct_tab_layout.addWidget(self.direct_inline_style_bar)
@@ -3742,6 +3846,29 @@ class MainWindow(QMainWindow):
         row_border_color.addWidget(self.btn_border_color, 1)
         style_layout.addLayout(row_border_color)
 
+        # 가로 정렬 (왼쪽 / 가운데 / 오른쪽)
+        self._text_halign = "center"
+        self.lbl_halign = QLabel(self.t("text_halign"))
+        style_layout.addWidget(self.lbl_halign)
+        row_halign = QHBoxLayout()
+        row_halign.setSpacing(3)
+        self.halign_buttons = {}
+        valign_style = (
+            "QPushButton { background-color: #3e3e42; color: #dddddd; padding: 3px 6px; border-radius: 3px; }"
+            "QPushButton:checked { background-color: #007acc; color: white; font-weight: bold; }"
+        )
+        for key in TextStyle.HALIGNS:
+            btn = QPushButton(self.t(f"halign_{key}"))
+            btn.setCheckable(True)
+            btn.setStyleSheet(valign_style)
+            btn.setToolTip(self.t("halign_tip"))
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.clicked.connect(lambda _=False, k=key: self._set_text_halign(k))
+            self.halign_buttons[key] = btn
+            row_halign.addWidget(btn, 1)
+        self.halign_buttons["center"].setChecked(True)
+        style_layout.addLayout(row_halign)
+
         # 세로 위치 (위 / 가운데 / 아래) - 예배 중에도 한 번에 누를 수 있게 단추로
         self._text_valign = "center"
         self.lbl_valign = QLabel(self.t("text_valign"))
@@ -3749,10 +3876,6 @@ class MainWindow(QMainWindow):
         row_valign = QHBoxLayout()
         row_valign.setSpacing(3)
         self.valign_buttons = {}
-        valign_style = (
-            "QPushButton { background-color: #3e3e42; color: #dddddd; padding: 3px 6px; border-radius: 3px; }"
-            "QPushButton:checked { background-color: #007acc; color: white; font-weight: bold; }"
-        )
         for key in TextStyle.VALIGNS:
             btn = QPushButton(self.t(f"valign_{key}"))
             btn.setCheckable(True)
@@ -8617,9 +8740,22 @@ class MainWindow(QMainWindow):
             border_width=self.border_width_spin.value(),
             border_color=QColor(self._border_color_hex),
             valign=getattr(self, "_text_valign", "center"),
+            halign=getattr(self, "_text_halign", "center"),
             margin_top=self.spin_margin_top.value() if hasattr(self, "spin_margin_top") else 5,
             margin_bottom=self.spin_margin_bottom.value() if hasattr(self, "spin_margin_bottom") else 5,
         )
+
+    def _set_text_halign(self, halign: str, apply: bool = True):
+        """가로 정렬 단추(왼쪽/가운데/오른쪽)"""
+        if halign not in TextStyle.HALIGNS:
+            halign = "center"
+        self._text_halign = halign
+        for key, btn in self.halign_buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked(key == halign)
+            btn.blockSignals(False)
+        if apply:
+            self._on_style_changed()
 
     def _set_text_valign(self, valign: str, apply: bool = True):
         """세로 위치 단추(위/가운데/아래)"""
@@ -8677,6 +8813,7 @@ class MainWindow(QMainWindow):
         s.setValue("style/border_width", style.border_width)
         s.setValue("style/border_color", style.border_color.name())
         s.setValue("style/valign", style.valign)
+        s.setValue("style/halign", style.halign)
         s.setValue("style/margin_top", style.margin_top)
         s.setValue("style/margin_bottom", style.margin_bottom)
 
@@ -8785,6 +8922,7 @@ class MainWindow(QMainWindow):
         self.border_width_spin.setValue(int(s.value("style/border_width", 3)))
         self._border_color_hex = str(s.value("style/border_color", "#000000") or "#000000")
         self._set_chip_color(self.btn_border_color, QColor(self._border_color_hex))
+        self._set_text_halign(str(s.value("style/halign", "center") or "center"), apply=False)
         self._set_text_valign(str(s.value("style/valign", "center") or "center"), apply=False)
         self.spin_margin_top.setValue(int(s.value("style/margin_top", 5) or 0))
         self.spin_margin_bottom.setValue(int(s.value("style/margin_bottom", 5) or 0))

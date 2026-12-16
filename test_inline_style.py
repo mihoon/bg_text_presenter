@@ -144,6 +144,60 @@ def main():
           export_styled_text_from_editor(ed) == "하나님은 사랑이시라",
           repr(export_styled_text_from_editor(ed)))
 
+    print("\n4) 가로 정렬 (전역 좌/가운데/우 + 편집창 줄별 정렬)")
+    def ink_center_x(txt, halign="center"):
+        im = QImage(800, 200, QImage.Format.Format_ARGB32)
+        im.fill(QColor(0, 0, 0))
+        pt = QPainter(im)
+        draw_text_overlay(pt, QRect(0, 0, 800, 200), txt,
+                          TextStyle(size=40, color=QColor("#FFFFFF"), border_enabled=False, halign=halign))
+        pt.end()
+        xs = [x for x in range(0, im.width(), 2)
+              if any(im.pixelColor(x, y).red() > 100 for y in range(0, im.height(), 2))]
+        return (min(xs) + max(xs)) / 2.0 if xs else -1
+
+    cx_left = ink_center_x("짧은글", halign="left")
+    cx_center = ink_center_x("짧은글", halign="center")
+    cx_right = ink_center_x("짧은글", halign="right")
+    check("전역 가로 정렬 위치 (왼쪽 < 가운데 < 오른쪽)",
+          0 < cx_left < cx_center - 150 and cx_center + 150 < cx_right < 800,
+          f"left={cx_left}, center={cx_center}, right={cx_right}")
+
+    # 줄별 정렬 태그 렌더링 확인
+    cx_tag_left = ink_center_x("[align=left]짧은글", halign="center")
+    cx_tag_right = ink_center_x("[align=right]짧은글", halign="center")
+    check("줄별 [align=left] 이 기본 가운데 정렬을 덮어씀",
+          cx_tag_left < cx_center - 150, f"tag_left={cx_tag_left}, center={cx_center}")
+    check("줄별 [align=right] 이 기본 가운데 정렬을 덮어씀",
+          cx_tag_right > cx_center + 150, f"tag_right={cx_tag_right}, center={cx_center}")
+
+    # 편집창에서 특정 줄만 정렬 변경 → 위지윅 표시 → 저장/불러오기 왕복
+    ed3 = QTextEdit()
+    load_styled_text_into_editor(ed3, "첫째 줄\n둘째 줄\n셋째 줄", default_halign="center")
+    bar3 = InlineStyleToolbar(ed3, lang="ko", default_size=72, default_halign_getter=lambda: "center")
+    # 첫째 줄에 커서 놓고 왼쪽 정렬 클릭
+    c3 = ed3.textCursor()
+    c3.setPosition(1)
+    ed3.setTextCursor(c3)
+    bar3._align_btns["left"].click()
+    # 셋째 줄에 커서 놓고 오른쪽 정렬 클릭
+    c3 = ed3.textCursor()
+    c3.movePosition(c3.MoveOperation.End)
+    ed3.setTextCursor(c3)
+    bar3._align_btns["right"].click()
+
+    exp3 = export_styled_text_from_editor(ed3)
+    check("편집창에 [align=...] 명령어가 보이지 않음",
+          ed3.toPlainText() == "첫째 줄\n둘째 줄\n셋째 줄", repr(ed3.toPlainText()))
+    check("줄별 정렬 내보내기 정확함",
+          exp3 == "[align=left]첫째 줄\n둘째 줄\n[align=right]셋째 줄", repr(exp3))
+    ed4 = QTextEdit()
+    load_styled_text_into_editor(ed4, exp3, default_halign="center")
+    check("줄별 정렬 불러오기 → 내보내기 왕복 일치",
+          export_styled_text_from_editor(ed4) == exp3, repr(export_styled_text_from_editor(ed4)))
+    check("strip_style_tags 가 [align=...] 도 깔끔히 제거",
+          strip_style_tags(exp3) == "첫째 줄\n둘째 줄\n셋째 줄", repr(strip_style_tags(exp3)))
+
     print()
     if FAILURES:
         print(f"실패 {len(FAILURES)}건: {FAILURES}")

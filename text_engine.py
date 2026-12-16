@@ -8,9 +8,18 @@
 import re
 
 # 인라인 서식 태그: [color=#FFD700]...[/color], [size=72]...[/size], [size=130%]...[/size]
+# 줄 정렬 태그: [align=left|center|right] (선택적 [/align] 포함)
 # 일반 대괄호([1절], [후렴] 등)는 건드리지 않도록 정확한 형식만 인식한다.
 _STYLE_TAG_RE = re.compile(
     r"\[(color=(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+)|/color|size=\d+(?:\.\d+)?%?|/size)\]",
+    re.IGNORECASE,
+)
+_LINE_ALIGN_TAG_RE = re.compile(
+    r"\[(align=(?:left|center|right)|/align)\]",
+    re.IGNORECASE,
+)
+_LINE_ALIGN_PREFIX_RE = re.compile(
+    r"^\s*\[align=(left|center|right)\]",
     re.IGNORECASE,
 )
 
@@ -20,11 +29,36 @@ def has_style_tags(text: str) -> bool:
     return bool(text) and bool(_STYLE_TAG_RE.search(text))
 
 
+def has_line_align_tags(text: str) -> bool:
+    """텍스트에 줄별 정렬 태그([align=left|center|right])가 포함되어 있는지"""
+    return bool(text) and bool(_LINE_ALIGN_TAG_RE.search(text))
+
+
+def split_line_align(line: str) -> tuple:
+    """한 줄에서 [align=left|center|right] 태그를 추출하고 태그를 제거한 줄을 반환한다.
+
+    반환: (align_or_None, clean_line)
+    """
+    if not line:
+        return None, ""
+    m = _LINE_ALIGN_PREFIX_RE.match(line)
+    align = m.group(1).lower() if m else None
+    rest = line[m.end():] if m else line
+    # 줄 내부나 끝에 남은 [/align] 또는 중복 [align=...] 정리
+    if _LINE_ALIGN_TAG_RE.search(rest):
+        if align is None:
+            m2 = re.search(r"\[align=(left|center|right)\]", rest, re.IGNORECASE)
+            if m2:
+                align = m2.group(1).lower()
+        rest = _LINE_ALIGN_TAG_RE.sub("", rest)
+    return align, rest
+
+
 def strip_style_tags(text: str) -> str:
-    """인라인 스타일 태그를 제거하고 순수 텍스트만 반환한다."""
+    """인라인 스타일·줄 정렬 태그를 제거하고 순수 텍스트만 반환한다."""
     if not text:
         return ""
-    return _STYLE_TAG_RE.sub("", text)
+    return _LINE_ALIGN_TAG_RE.sub("", _STYLE_TAG_RE.sub("", text))
 
 
 def parse_styled_runs(text: str) -> list:
