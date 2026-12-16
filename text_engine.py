@@ -5,6 +5,81 @@
 """
 
 
+import re
+
+# 인라인 서식 태그: [color=#FFD700]...[/color], [size=72]...[/size], [size=130%]...[/size]
+# 일반 대괄호([1절], [후렴] 등)는 건드리지 않도록 정확한 형식만 인식한다.
+_STYLE_TAG_RE = re.compile(
+    r"\[(color=(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+)|/color|size=\d+(?:\.\d+)?%?|/size)\]",
+    re.IGNORECASE,
+)
+
+
+def has_style_tags(text: str) -> bool:
+    """텍스트에 인라인 스타일 태그([color=...], [size=...])가 포함되어 있는지"""
+    return bool(text) and bool(_STYLE_TAG_RE.search(text))
+
+
+def strip_style_tags(text: str) -> str:
+    """인라인 스타일 태그를 제거하고 순수 텍스트만 반환한다."""
+    if not text:
+        return ""
+    return _STYLE_TAG_RE.sub("", text)
+
+
+def parse_styled_runs(text: str) -> list:
+    """텍스트를 인라인 스타일 조각 리스트로 파싱한다.
+
+    반환: [(segment_text, color_str_or_None, size_spec_or_None), ...]
+    - color_str_or_None: "#FFD700" 등 색상 문자열 또는 None(기본 색)
+    - size_spec_or_None: ("pt", 72.0) 또는 ("pct", 1.3) 또는 None(기본 크기)
+    """
+    if not text:
+        return []
+    color_stack = []
+    size_stack = []
+    runs = []
+    pos = 0
+    for m in _STYLE_TAG_RE.finditer(text):
+        if m.start() > pos:
+            runs.append((
+                text[pos:m.start()],
+                color_stack[-1] if color_stack else None,
+                size_stack[-1] if size_stack else None,
+            ))
+        tag = m.group(1)
+        lower = tag.lower()
+        if lower.startswith("color="):
+            color_stack.append(tag[6:].strip())
+        elif lower == "/color":
+            if color_stack:
+                color_stack.pop()
+        elif lower.startswith("size="):
+            raw_val = tag[5:].strip()
+            try:
+                if raw_val.endswith("%"):
+                    pct = float(raw_val[:-1]) / 100.0
+                    if pct > 0:
+                        size_stack.append(("pct", max(0.2, min(5.0, pct))))
+                else:
+                    pt = float(raw_val)
+                    if pt > 0:
+                        size_stack.append(("pt", max(6.0, min(400.0, pt))))
+            except ValueError:
+                pass
+        elif lower == "/size":
+            if size_stack:
+                size_stack.pop()
+        pos = m.end()
+    if pos < len(text):
+        runs.append((
+            text[pos:],
+            color_stack[-1] if color_stack else None,
+            size_stack[-1] if size_stack else None,
+        ))
+    return runs
+
+
 def split_paragraphs(text: str) -> list:
     """텍스트를 빈 줄 기준으로 문단 리스트로 분리한다.
 
@@ -43,7 +118,7 @@ def load_text_file(file_path: str) -> list:
 
 def preview_of(paragraph: str, max_chars: int = 24) -> str:
     """문단 목록에 표시할 한 줄 미리보기 문자열."""
-    one_line = paragraph.replace("\n", " ").strip()
+    one_line = strip_style_tags(paragraph).replace("\n", " ").strip()
     if len(one_line) > max_chars:
         return one_line[: max_chars - 1] + "…"
     return one_line

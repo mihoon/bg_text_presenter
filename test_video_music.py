@@ -194,6 +194,48 @@ def main():
     pump(0.2)
     check("ESC 로 내려감", not w.presenter.content_active)
 
+    print("\n6-1) 소리만 재생 (영상 송출 안 함)")
+    w._load_text_file(text_file, broadcast=False)
+    w._broadcast_paragraph(0)
+    pump(0.2)
+    check("문단 텍스트가 듀얼 화면에 떠 있음", w.presenter.text_overlay.text() == "첫째 문단")
+    w._load_video_item(video)
+    w.chk_video_audio_only.setChecked(True)
+    w._video_play_toggle()
+    pump(0.8)
+    check("소리만 재생 시작됨",
+          w.presenter.content_active and w.presenter.content_audio_only
+          and w.presenter.content_state == "playing",
+          f"active={w.presenter.content_active}, audio_only={w.presenter.content_audio_only}, state={w.presenter.content_state}")
+    check("미리보기가 동영상으로 덮이지 않음", not w.preview._content_active)
+    check("듀얼 화면의 기존 텍스트가 유지됨", w.presenter.text_overlay.text() == "첫째 문단",
+          repr(w.presenter.text_overlay.text()))
+    check("자막도 화면에 나오지 않음", w.presenter.subtitle_text() == "",
+          repr(w.presenter.subtitle_text()))
+    check("상태 표시줄에 소리만 표시", "소리만" in w.lbl_status.text(), w.lbl_status.text())
+    w._load_text_file(text_file, broadcast=False)
+    w._broadcast_paragraph(1)
+    pump(0.2)
+    check("다른 문단을 송출해도 소리만 재생은 계속됨",
+          w.presenter.content_active and w.presenter.content_audio_only
+          and w.presenter.content_state == "playing")
+    check("새 문단이 듀얼 화면에 표시됨", w.presenter.text_overlay.text() == "둘째 문단")
+    w._load_video_item(video)
+    w.chk_video_audio_only.setChecked(False)
+    pump(0.4)
+    check("재생 중 체크 해제 → 영상 송출로 전환",
+          w.presenter.content_active and not w.presenter.content_audio_only
+          and w.preview._content_active)
+    w.chk_video_audio_only.setChecked(True)
+    pump(0.3)
+    check("재생 중 다시 체크 → 영상만 숨기고 소리는 유지",
+          w.presenter.content_active and w.presenter.content_audio_only
+          and not w.preview._content_active and w.presenter.content_state == "playing")
+    w._on_escape_action()
+    pump(0.2)
+    check("ESC 로 소리만 재생도 정지됨", not w.presenter.content_active)
+    w.chk_video_audio_only.setChecked(False)
+
     print("\n7) 음악 목록 저장 / 다시 켰을 때 자동 재생하지 않음")
     songs = []
     for name in ("찬양1.wav", "찬양2.wav"):

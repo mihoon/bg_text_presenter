@@ -37,7 +37,7 @@ from thumbnail_utils import (
     scan_folder_images, image_has_transparency, is_video_file, image_is_readable,
     load_display_pixmap, forget_thumbnails, runtime_info,
 )
-from text_engine import load_text_file, join_paragraphs, split_paragraphs
+from text_engine import load_text_file, join_paragraphs, split_paragraphs, strip_style_tags
 from music_player import MusicController, MUSIC_EXTS
 import image_notes
 import mix_bundle
@@ -339,6 +339,17 @@ TRANSLATIONS = {
         "msg_paragraph_edited_not_shown": "편집했습니다 - 화면에 내보내려면 그 슬라이드를 누르세요 (파일 반영은 '저장')",
         "msg_paragraphs_unsaved": "변경되었습니다 (아직 파일에 저장되지 않음 - 저장 버튼을 눌러주세요)",
 
+        # --- 부분 텍스트 서식 (인라인 태그) ---
+        "inline_style_label": "부분 서식:",
+        "inline_color_btn": "🎨 색상…",
+        "inline_color_tip": "드래그로 선택한 글자만 다른 색으로 바꿉니다 ([color=#...]...[/color])",
+        "inline_preset_tip": "선택한 글자에 {0} 색상을 적용합니다",
+        "inline_size_label": "크기:",
+        "inline_size_apply": "적용",
+        "inline_size_tip": "드래그로 선택한 글자만 이 크기(pt)로 바꿉니다 ([size=...]...[/size])",
+        "inline_clear_btn": "✕ 서식 지우기",
+        "inline_clear_tip": "선택한 글자(선택 없으면 전체)에서 부분 색상·크기 태그를 지웁니다",
+
         # --- 본문 동영상 (라이브러리) ---
         "video_play": "▶ 재생",
         "video_pause": "⏸ 일시정지",
@@ -347,6 +358,8 @@ TRANSLATIONS = {
         "video_play_tip": "듀얼 화면에서 이 동영상을 재생합니다 (Space)",
         "video_stop": "⏹ 내리기",
         "video_stop_tip": "동영상을 멈추고 듀얼 화면에서 내립니다",
+        "video_audio_only": "🔊 소리만 재생",
+        "video_audio_only_tip": "듀얼 화면으로 영상을 송출하지 않고 소리만 재생합니다 (현재 화면 유지)",
         "video_seek_tip": "재생 위치 (← → 키로 5초씩 이동)",
         "video_volume_tip": "동영상 소리 크기",
         "subtitle_btn": "💬 자막",
@@ -368,13 +381,16 @@ TRANSLATIONS = {
         "filter_subtitle": "자막 파일 (*.srt *.smi *.sami);;모든 파일 (*.*)",
         "msg_subtitle_load_failed": "자막 파일을 읽지 못했습니다 (형식이나 내용을 확인해 주세요):\n{0}",
         "video_card_hint": "▶ 누르면 듀얼 화면에서 재생",
+        "video_card_audio_hint": "🔊 누르면 소리만 재생 (영상 송출 안 함)",
         "video_card_playing": "⏸ 누르면 일시정지",
         "msg_video_ended": "동영상 재생이 끝났습니다 (ESC 또는 다른 항목을 송출하면 내려갑니다)",
         "msg_video_error_title": "동영상 재생",
         "msg_video_error": "동영상을 재생하지 못했습니다:\n{0}",
         "msg_video_started": "🎬 동영상 재생: {0}",
+        "msg_video_audio_only_started": "🔊 소리만 재생: {0}",
         "msg_music_paused_for_video": "동영상 소리가 잘 들리도록 음악을 일시정지했습니다",
         "status_video": "🎬 {0} ({1})",
+        "status_video_audio_only": "🔊 {0} (소리만 · {1})",
         "video_state_playing": "재생 중",
         "video_state_paused": "일시정지",
         "video_state_ended": "재생 끝",
@@ -686,6 +702,17 @@ TRANSLATIONS = {
         "msg_paragraph_edited_not_shown": "Edited - click the slide to show it on screen (Save to update the file)",
         "msg_paragraphs_unsaved": "Changed (not yet saved to file - click Save)",
 
+        # --- inline text style ---
+        "inline_style_label": "Selection style:",
+        "inline_color_btn": "🎨 Color…",
+        "inline_color_tip": "Change color of the selected text only ([color=#...]...[/color])",
+        "inline_preset_tip": "Apply {0} color to the selected text",
+        "inline_size_label": "Size:",
+        "inline_size_apply": "Apply",
+        "inline_size_tip": "Change font size (pt) of the selected text only ([size=...]...[/size])",
+        "inline_clear_btn": "✕ Clear tags",
+        "inline_clear_tip": "Remove inline color/size tags from selection (or all text if nothing is selected)",
+
         # --- content video (library) ---
         "video_play": "▶ Play",
         "video_pause": "⏸ Pause",
@@ -694,6 +721,8 @@ TRANSLATIONS = {
         "video_play_tip": "Play this video on the dual screen (Space)",
         "video_stop": "⏹ Take Down",
         "video_stop_tip": "Stop the video and remove it from the dual screen",
+        "video_audio_only": "🔊 Audio only",
+        "video_audio_only_tip": "Play sound only without showing video on the dual screen (keeps current screen)",
         "video_seek_tip": "Playback position (← → keys jump 5 s)",
         "video_volume_tip": "Video volume",
         "subtitle_btn": "💬 Subtitles",
@@ -715,13 +744,16 @@ TRANSLATIONS = {
         "filter_subtitle": "Subtitle Files (*.srt *.smi *.sami);;All Files (*.*)",
         "msg_subtitle_load_failed": "Could not read the subtitle file (check its format or contents):\n{0}",
         "video_card_hint": "▶ Click to play on the dual screen",
+        "video_card_audio_hint": "🔊 Click to play sound only (no video output)",
         "video_card_playing": "⏸ Click to pause",
         "msg_video_ended": "Video finished (press ESC or present another item to take it down)",
         "msg_video_error_title": "Video Playback",
         "msg_video_error": "Could not play the video:\n{0}",
         "msg_video_started": "🎬 Playing video: {0}",
+        "msg_video_audio_only_started": "🔊 Playing audio only: {0}",
         "msg_music_paused_for_video": "Music paused so the video sound can be heard",
         "status_video": "🎬 {0} ({1})",
+        "status_video_audio_only": "🔊 {0} (audio only · {1})",
         "video_state_playing": "playing",
         "video_state_paused": "paused",
         "video_state_ended": "finished",
@@ -1393,6 +1425,173 @@ class PreviewWidget(QWidget):
         painter.end()
 
 
+import re as _re_inline
+
+_INLINE_COLOR_TAG_RE = _re_inline.compile(r"\[(?:color=(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+)|/color)\]", _re_inline.IGNORECASE)
+_INLINE_SIZE_TAG_RE = _re_inline.compile(r"\[(?:size=\d+(?:\.\d+)?%?|/size)\]", _re_inline.IGNORECASE)
+
+
+def _wrap_editor_inline_tag(editor: QTextEdit, tag_name: str, value: str):
+    """QTextEdit에서 드래그 선택한 텍스트에 [color=...] 또는 [size=...] 태그를 감싼다."""
+    cursor = editor.textCursor()
+    selected = cursor.selectedText().replace("\u2029", "\n")
+    open_tag = f"[{tag_name}={value}]"
+    close_tag = f"[/{tag_name}]"
+    if selected:
+        # 같은 종류의 기존 태그가 겹치지 않게 정리한 뒤 새 태그로 감싼다
+        same_re = _INLINE_COLOR_TAG_RE if tag_name == "color" else _INLINE_SIZE_TAG_RE
+        cleaned = same_re.sub("", selected)
+        wrapped = f"{open_tag}{cleaned}{close_tag}"
+        start = cursor.selectionStart()
+        cursor.beginEditBlock()
+        cursor.insertText(wrapped)
+        cursor.endEditBlock()
+        # 방금 감싼 범위를 다시 선택해 두어 색상 + 크기를 연속으로 적용하기 쉽게 한다
+        cursor.setPosition(start)
+        cursor.setPosition(start + len(wrapped), cursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+    else:
+        cursor.beginEditBlock()
+        cursor.insertText(f"{open_tag}{close_tag}")
+        cursor.endEditBlock()
+        cursor.setPosition(cursor.position() - len(close_tag))
+        editor.setTextCursor(cursor)
+    editor.setFocus()
+
+
+def _clear_editor_inline_tags(editor: QTextEdit):
+    """선택 영역(선택이 없으면 전체)에서 인라인 서식 태그를 제거한다 (Ctrl+Z 되돌리기 지원)."""
+    cursor = editor.textCursor()
+    if cursor.hasSelection():
+        selected = cursor.selectedText().replace("\u2029", "\n")
+        cleaned = strip_style_tags(selected)
+        if cleaned != selected:
+            start = cursor.selectionStart()
+            cursor.beginEditBlock()
+            cursor.insertText(cleaned)
+            cursor.endEditBlock()
+            cursor.setPosition(start)
+            cursor.setPosition(start + len(cleaned), cursor.MoveMode.KeepAnchor)
+            editor.setTextCursor(cursor)
+    else:
+        full = editor.toPlainText()
+        cleaned = strip_style_tags(full)
+        if cleaned != full:
+            cursor.select(cursor.SelectionType.Document)
+            cursor.beginEditBlock()
+            cursor.insertText(cleaned)
+            cursor.endEditBlock()
+            editor.setTextCursor(cursor)
+    editor.setFocus()
+
+
+class InlineStyleToolbar(QWidget):
+    """텍스트 일부에만 색상·글씨 크기를 적용하는 인라인 서식 도구 모음"""
+
+    PRESET_COLORS = (
+        ("#FFD700", "노랑"),
+        ("#FF5252", "빨강"),
+        ("#4FC3F7", "하늘"),
+        ("#69F0AE", "연두"),
+        ("#FFFFFF", "흰색"),
+    )
+
+    def __init__(self, editor: QTextEdit, lang: str = "ko", default_size: int = 72, parent=None):
+        super().__init__(parent)
+        self._editor = editor
+        self._last_color = QColor("#FFD700")
+        t = TRANSLATIONS.get(lang, TRANSLATIONS["ko"])
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+
+        self.lbl_title = QLabel(t["inline_style_label"])
+        self.lbl_title.setStyleSheet("color: #bbbbbb; font-size: 12px;")
+        row.addWidget(self.lbl_title)
+
+        self._preset_btns = []
+        for hex_code, name in self.PRESET_COLORS:
+            btn = QPushButton("")
+            btn.setFixedSize(20, 20)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(t["inline_preset_tip"].format(f"{name} ({hex_code})"))
+            btn.setStyleSheet(
+                f"QPushButton {{ background-color: {hex_code}; border: 1px solid #666; border-radius: 4px; }}"
+                f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
+            )
+            btn.clicked.connect(lambda _=False, c=hex_code: self.apply_color(c))
+            row.addWidget(btn)
+            self._preset_btns.append((btn, hex_code, name))
+
+        btn_style = (
+            "QPushButton { background-color: #3e3e42; color: #f0f0f0; font-size: 12px; "
+            "padding: 3px 9px; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #505056; }"
+        )
+
+        self.btn_color = QPushButton(t["inline_color_btn"])
+        self.btn_color.setToolTip(t["inline_color_tip"])
+        self.btn_color.setStyleSheet(btn_style)
+        self.btn_color.clicked.connect(self._pick_color)
+        row.addWidget(self.btn_color)
+
+        row.addSpacing(8)
+        self.lbl_size = QLabel(t["inline_size_label"])
+        self.lbl_size.setStyleSheet("color: #bbbbbb; font-size: 12px;")
+        row.addWidget(self.lbl_size)
+
+        self.spin_size = QSpinBox()
+        self.spin_size.setRange(8, 400)
+        self.spin_size.setValue(max(8, min(400, int(default_size))))
+        self.spin_size.setSuffix(" pt")
+        self.spin_size.setFixedWidth(78)
+        self.spin_size.setToolTip(t["inline_size_tip"])
+        row.addWidget(self.spin_size)
+
+        self.btn_size_apply = QPushButton(t["inline_size_apply"])
+        self.btn_size_apply.setToolTip(t["inline_size_tip"])
+        self.btn_size_apply.setStyleSheet(btn_style)
+        self.btn_size_apply.clicked.connect(self.apply_size)
+        row.addWidget(self.btn_size_apply)
+
+        row.addSpacing(6)
+        self.btn_clear = QPushButton(t["inline_clear_btn"])
+        self.btn_clear.setToolTip(t["inline_clear_tip"])
+        self.btn_clear.setStyleSheet(btn_style)
+        self.btn_clear.clicked.connect(lambda: _clear_editor_inline_tags(self._editor))
+        row.addWidget(self.btn_clear)
+
+        row.addStretch(1)
+
+    def retranslate(self, lang: str):
+        t = TRANSLATIONS.get(lang, TRANSLATIONS["ko"])
+        self.lbl_title.setText(t["inline_style_label"])
+        for btn, hex_code, name in self._preset_btns:
+            btn.setToolTip(t["inline_preset_tip"].format(f"{name} ({hex_code})"))
+        self.btn_color.setText(t["inline_color_btn"])
+        self.btn_color.setToolTip(t["inline_color_tip"])
+        self.lbl_size.setText(t["inline_size_label"])
+        self.spin_size.setToolTip(t["inline_size_tip"])
+        self.btn_size_apply.setText(t["inline_size_apply"])
+        self.btn_size_apply.setToolTip(t["inline_size_tip"])
+        self.btn_clear.setText(t["inline_clear_btn"])
+        self.btn_clear.setToolTip(t["inline_clear_tip"])
+
+    def _pick_color(self):
+        c = QColorDialog.getColor(self._last_color, self, self.btn_color.text())
+        if c.isValid():
+            self._last_color = c
+            self.apply_color(c.name().upper())
+
+    def apply_color(self, hex_color: str):
+        _wrap_editor_inline_tag(self._editor, "color", hex_color)
+
+    def apply_size(self, pt: int = None):
+        size_val = self.spin_size.value() if pt is None else int(pt)
+        _wrap_editor_inline_tag(self._editor, "size", str(size_val))
+
+
 class TextEditDialog(QDialog):
     """별도 창으로 크게 열리는 텍스트 / 문단 편집 대화상자"""
 
@@ -1437,6 +1636,16 @@ class TextEditDialog(QDialog):
         f = QFont("Consolas" if "Consolas" in QFontDatabase.families() else "Malgun Gothic", 16)
         self.editor.setFont(f)
         self.editor.setPlainText(self.current_para)
+
+        # 선택 텍스트 부분 서식(색상/크기) 도구 모음
+        default_size = 72
+        if parent is not None and hasattr(parent, "size_spin"):
+            try:
+                default_size = min(400, max(8, int(parent.size_spin.value()) + 16))
+            except Exception:
+                default_size = 72
+        self.inline_style_bar = InlineStyleToolbar(self.editor, lang=lang, default_size=default_size, parent=self)
+        layout.addWidget(self.inline_style_bar)
         layout.addWidget(self.editor, 1)
 
         # 하단 안내 및 버튼 바
@@ -2220,6 +2429,8 @@ class MainWindow(QMainWindow):
             self.btn_direct_clear.setToolTip(self.t("direct_clear_tip"))
         if hasattr(self, "txt_direct_input"):
             self.txt_direct_input.setPlaceholderText(self.t("direct_placeholder"))
+        if hasattr(self, "direct_inline_style_bar"):
+            self.direct_inline_style_bar.retranslate(self.current_lang)
         if hasattr(self, "btn_direct_broadcast"):
             self.btn_direct_broadcast.setText(self.t("btn_direct_broadcast"))
             self.btn_direct_broadcast.setToolTip(self.t("btn_direct_broadcast_tip"))
@@ -2309,6 +2520,9 @@ class MainWindow(QMainWindow):
             self.btn_video_play.setToolTip(self.t("video_play_tip"))
             self.btn_video_stop.setText(self.t("video_stop"))
             self.btn_video_stop.setToolTip(self.t("video_stop_tip"))
+            if hasattr(self, "chk_video_audio_only"):
+                self.chk_video_audio_only.setText(self.t("video_audio_only"))
+                self.chk_video_audio_only.setToolTip(self.t("video_audio_only_tip"))
             self.sld_video_pos.setToolTip(self.t("video_seek_tip"))
             self.sld_video_volume.setToolTip(self.t("video_volume_tip"))
             self.btn_subtitle.setText(self.t("subtitle_btn"))
@@ -3006,6 +3220,11 @@ class MainWindow(QMainWindow):
         )
         self.txt_direct_input.setFont(QFont("Malgun Gothic", 18))
         self.txt_direct_input.textChanged.connect(self._on_direct_text_changed)
+
+        self.direct_inline_style_bar = InlineStyleToolbar(
+            self.txt_direct_input, lang=self.current_lang, default_size=72, parent=self
+        )
+        direct_tab_layout.addWidget(self.direct_inline_style_bar)
         direct_tab_layout.addWidget(self.txt_direct_input, 1)
 
         direct_btn_grid = QGridLayout()
@@ -3084,6 +3303,15 @@ class MainWindow(QMainWindow):
         self.btn_video_stop.setStyleSheet(button_style)
         self.btn_video_stop.clicked.connect(self._stop_content_video)
         row1.addWidget(self.btn_video_stop)
+
+        self.chk_video_audio_only = QCheckBox(self.t("video_audio_only"))
+        self.chk_video_audio_only.setToolTip(self.t("video_audio_only_tip"))
+        self.chk_video_audio_only.setStyleSheet(
+            "QCheckBox { color: #dddddd; font-size: 12px; padding: 2px 6px; }"
+            "QCheckBox:checked { color: #ffd166; font-weight: bold; }"
+        )
+        self.chk_video_audio_only.toggled.connect(self._on_video_audio_only_toggled)
+        row1.addWidget(self.chk_video_audio_only)
 
         self.sld_video_pos = QSlider(Qt.Orientation.Horizontal)
         self.sld_video_pos.setRange(0, 0)
@@ -5457,7 +5685,7 @@ class MainWindow(QMainWindow):
         """묶음 카드들을 가운데 목록에 넣는다 (그림은 뒤에서 읽어 붙인다)"""
         for i, e in enumerate(self.mix_entries):
             if e.kind == "text":
-                display = e.title
+                display = strip_style_tags(e.title)
                 caption = f"{os.path.splitext(os.path.basename(e.source))[0]} · {e.index + 1}"
             elif e.kind == "wait":
                 display = self.t("mix_ppt_preparing")
@@ -6166,7 +6394,7 @@ class MainWindow(QMainWindow):
         else:
             # 텍스트 문단 모드
             for i, para in enumerate(self.paragraphs):
-                item = QListWidgetItem(para)
+                item = QListWidgetItem(strip_style_tags(para))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 item.setToolTip(f"{self.t('para_prefix')} {i + 1}")
                 item.setData(USER_ROLE_INDEX, i)
@@ -6647,31 +6875,67 @@ class MainWindow(QMainWindow):
             self._video_click_at = time.monotonic()
 
     def _start_content_video(self, path: str):
-        if getattr(self, "_show_mode_active", False):
-            self._stop_slideshow(silent=True, resume_export=False)
-        if not self.presenter.isVisible():
-            self.presenter.show()
+        audio_only = bool(
+            getattr(self, "chk_video_audio_only", None)
+            and self.chk_video_audio_only.isChecked()
+        )
         track, _mode, _sub = self._subtitle_track_for(path)
-        # 새 송출 내용이므로 떠 있던 문단 글자와 겹침 사진은 내린다
-        self.presenter.clear_overlay_image()
-        self.preview.clear_overlay_image()
-        self.presenter.set_text("")
-        self.preview.set_text("")
-        self.paragraph_index = -1
-        self.media_slide_index = -1
+        if not audio_only:
+            if getattr(self, "_show_mode_active", False):
+                self._stop_slideshow(silent=True, resume_export=False)
+            if not self.presenter.isVisible():
+                self.presenter.show()
+            # 새 송출 내용이므로 떠 있던 문단 글자와 겹침 사진은 내린다
+            self.presenter.clear_overlay_image()
+            self.preview.clear_overlay_image()
+            self.presenter.set_text("")
+            self.preview.set_text("")
+            self.paragraph_index = -1
+            self.media_slide_index = -1
         if self.music.is_playing():
             self.music.pause()
             self.statusBar().showMessage(self.t("msg_music_paused_for_video"), 4000)
         self.presenter.set_subtitle_size(self.spin_subtitle_size.value())
         self.preview.set_subtitle_size(self.spin_subtitle_size.value())
         self.presenter.set_content_volume(self.sld_video_volume.value())
-        self.preview.set_content_video(True)
-        if not self.presenter.play_content_video(path, track):
+        self.preview.set_content_video(not audio_only)
+        if not self.presenter.play_content_video(path, track, audio_only=audio_only):
             self.preview.set_content_video(False)
             return
-        self._live_source_type = "video"
-        self._live_source_path = path
-        self.statusBar().showMessage(self.t("msg_video_started", os.path.basename(path)), 3000)
+        if not audio_only:
+            self._live_source_type = "video"
+            self._live_source_path = path
+            self.statusBar().showMessage(self.t("msg_video_started", os.path.basename(path)), 3000)
+        else:
+            self.statusBar().showMessage(self.t("msg_video_audio_only_started", os.path.basename(path)), 3000)
+        self._refresh_video_card()
+        self._update_video_bar()
+        self._update_status()
+
+    def _on_video_audio_only_toggled(self, checked: bool):
+        """'소리만 재생' 체크 전환 - 재생 중에도 영상 송출만 즉시 켜거나 끌 수 있다"""
+        audio_only = bool(checked)
+        if self.presenter.content_active:
+            if audio_only:
+                self.presenter.set_content_audio_only(True)
+                self.preview.set_content_video(False)
+            else:
+                if getattr(self, "_show_mode_active", False):
+                    self._stop_slideshow(silent=True, resume_export=False)
+                if not self.presenter.isVisible():
+                    self.presenter.show()
+                self.presenter.clear_overlay_image()
+                self.preview.clear_overlay_image()
+                self.presenter.set_text("")
+                self.preview.set_text("")
+                self.paragraph_index = -1
+                self.media_slide_index = -1
+                self.presenter.set_subtitle_size(self.spin_subtitle_size.value())
+                self.preview.set_subtitle_size(self.spin_subtitle_size.value())
+                self.preview.set_content_video(True)
+                self.presenter.set_content_audio_only(False)
+                self._live_source_type = "video"
+                self._live_source_path = self.presenter.content_path
         self._refresh_video_card()
         self._update_video_bar()
         self._update_status()
@@ -6685,9 +6949,13 @@ class MainWindow(QMainWindow):
         self._update_video_bar()
         self._update_status()
 
-    def _stop_content_video_if_active(self):
-        """다른 내용(문단/슬라이드/직접 입력)을 송출하면 나가고 있던 동영상은 내린다"""
-        if self.presenter.content_active:
+    def _stop_content_video_if_active(self, force: bool = False):
+        """다른 내용(문단/슬라이드/직접 입력)을 송출하면 나가고 있던 동영상은 내린다.
+
+        단, '소리만 재생' 중에는 화면을 가리지 않으므로 다른 항목을 송출해도 소리를 유지한다
+        (전체 초기화 등 force=True 일 때만 정지).
+        """
+        if self.presenter.content_active and (force or not self.presenter.content_audio_only):
             self._stop_content_video()
 
     def _on_content_video_state(self, state: str):
@@ -6809,8 +7077,16 @@ class MainWindow(QMainWindow):
     def _video_card_title(self, path: str) -> str:
         name = os.path.basename(path) if path else ""
         live = self._video_is_live(path)
-        hint = self.t("video_card_playing") if (live and self.presenter.content_state == "playing") \
-            else self.t("video_card_hint")
+        audio_only = bool(
+            getattr(self, "chk_video_audio_only", None)
+            and self.chk_video_audio_only.isChecked()
+        )
+        if live and self.presenter.content_state == "playing":
+            hint = self.t("video_card_playing")
+        elif audio_only:
+            hint = self.t("video_card_audio_hint")
+        else:
+            hint = self.t("video_card_hint")
         return f"🎬 {name}\n{hint}"
 
     def _video_card_pixmap(self, thumb: QPixmap, w: int, h: int, state: str) -> QPixmap:
@@ -7227,7 +7503,7 @@ class MainWindow(QMainWindow):
             self._stop_slideshow(silent=True)
 
         # 2. 재생 중인 동영상 정지 (본문 동영상 + 배경 동영상)
-        self._stop_content_video_if_active()
+        self._stop_content_video_if_active(force=True)
         try:
             self.presenter.stop_playlist()
         except Exception as e:
@@ -8179,22 +8455,27 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _update_status(self):
         parts = [self.t("status_bg", self.current_bg_desc)]
-        if self.presenter.content_active:
+        if self.presenter.content_active and not self.presenter.content_audio_only:
             state = self.presenter.content_state
             state_text = self.t(f"video_state_{state}") if state in ("playing", "paused", "ended") else state
             parts.append(self.t("status_video", os.path.basename(self.presenter.content_path), state_text))
-        elif (getattr(self, "current_source_type", "text") == "direct_text"
-              or (getattr(self, "current_source_type", "text") in ("video", "mix")
-                  and getattr(self, "_live_source_type", "") == "direct_text")):
-            parts.append(self.t("status_direct_presenting"))
-        elif (getattr(self, "current_source_type", "text") == "mix"
-              and getattr(self, "_live_source_path", "") == getattr(self, "current_source_path", "")
-              and 0 <= getattr(self, "mix_index", -1) < len(getattr(self, "mix_entries", []))):
-            parts.append(self.t("status_mix_presenting", self.mix_index + 1, len(self.mix_entries)))
-        elif self.text_file_path and self.paragraph_index >= 0:
-            parts.append(self.t("status_presenting", self.paragraph_index + 1, len(self.paragraphs)))
-        elif not self.text_file_path or self.paragraph_index < 0:
-            parts.append(self.t("status_blank"))
+        else:
+            if (getattr(self, "current_source_type", "text") == "direct_text"
+                  or (getattr(self, "current_source_type", "text") in ("video", "mix")
+                      and getattr(self, "_live_source_type", "") == "direct_text")):
+                parts.append(self.t("status_direct_presenting"))
+            elif (getattr(self, "current_source_type", "text") == "mix"
+                  and getattr(self, "_live_source_path", "") == getattr(self, "current_source_path", "")
+                  and 0 <= getattr(self, "mix_index", -1) < len(getattr(self, "mix_entries", []))):
+                parts.append(self.t("status_mix_presenting", self.mix_index + 1, len(self.mix_entries)))
+            elif self.text_file_path and self.paragraph_index >= 0:
+                parts.append(self.t("status_presenting", self.paragraph_index + 1, len(self.paragraphs)))
+            elif not self.text_file_path or self.paragraph_index < 0:
+                parts.append(self.t("status_blank"))
+            if self.presenter.content_active and self.presenter.content_audio_only:
+                state = self.presenter.content_state
+                state_text = self.t(f"video_state_{state}") if state in ("playing", "paused", "ended") else state
+                parts.append(self.t("status_video_audio_only", os.path.basename(self.presenter.content_path), state_text))
         self.lbl_status.setText("  ".join(parts))
         if hasattr(self, "preview_box"):
             self.preview_box.fit_child()     # 글자 줄 수가 바뀌면 미리보기 자리도 다시 맞춘다

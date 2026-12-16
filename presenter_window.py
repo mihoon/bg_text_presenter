@@ -20,6 +20,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from thumbnail_utils import load_display_pixmap
+from text_engine import has_style_tags, parse_styled_runs, strip_style_tags
 
 
 class TextStyle:
@@ -110,13 +111,228 @@ def text_area(rect, style: TextStyle):
     return top, bottom - top
 
 
+def _resolve_run_color(color_str, default_color: QColor) -> QColor:
+    if color_str:
+        c = QColor(color_str)
+        if c.isValid():
+            return c
+    return default_color
+
+
+def _resolve_run_font(style: TextStyle, size_spec, scale: float) -> QFont:
+    base_pt = max(4.0, float(style.size))
+    if size_spec is None:
+        pt = base_pt * scale
+    else:
+        kind, val = size_spec
+        if kind == "pct":
+            pt = base_pt * val * scale
+        else:
+            pt = val * scale
+    f = QFont(style.font_family)
+    f.setPointSize(max(4, int(round(pt))))
+    return f
+
+
+def _wrap_styled_lines(runs: list, style: TextStyle, scale: float, max_width: int) -> list:
+    """인라인 스타일 조각 리스트를 단어 단위로 줄바꿈한다.
+
+    반환: 각 줄은 [(text, QFont, QFontMetrics, QColor), ...] 리스트.
+    """
+    base_font = _resolve_run_font(style, None, scale)
+    base_fm = QFontMetrics(base_font)
+
+    # 1) 하드 줄바꿈(\n) 기준으로 분리
+    hard_lines = [[]]
+    for seg_text, color_str, size_spec in runs:
+        color = _resolve_run_color(color_str, style.color)
+        font = _resolve_run_font(style, size_spec, scale)
+        fm = QFontMetrics(font)
+        parts = seg_text.split("\n")
+        for idx, part in enumerate(parts):
+            if idx > 0:
+                hard_lines.append([])
+            if part:
+                hard_lines[-1].append((part, font, fm, color))
+
+    wrapped_lines = []
+    for hline in hard_lines:
+        if not hline:
+            wrapped_lines.append([])
+            continue
+
+        # 2) 공백과 비공백 단어 단위로 토큰화 (단어 중간에 색/크기가 바뀌어도 한 단어로 묶음)
+        tokens = []  # [("space"|"word", [(text, font, fm, color), ...])]
+        cur_word = []
+        for text_part, font, fm, color in hline:
+            i = 0
+            n = len(text_part)
+            while i < n:
+                if text_part[i] == " ":
+                    if cur_word:
+                        tokens.append(("word", cur_word))
+                        cur_word = []
+                    j = i
+                    while j < n and text_part[j] == " ":
+                        j += 1
+                    tokens.append(("space", [(text_part[i:j], font, fm, color)]))
+                    i = j
+                else:
+                    j = i
+                    while j < n and text_part[j] != " ":
+                        j += 1
+                    cur_word.append((text_part[i:j], font, fm, color))
+                    i = j
+        if cur_word:
+            tokens.append(("word", cur_word))
+
+        def _spans_width(spans):
+            return sum(fm.horizontalAdvance(t) for t, _, fm, _ in spans)
+
+        cur_line = []
+        cur_w = 0
+        pending_space = []
+        pending_space_w = 0
+
+        for kind, spans in tokens:
+            if kind == "space":
+                if cur_line:
+                    pending_space.extend(spans)
+                    pending_space_w += _spans_width(spans)
+                continue
+
+            word_w = _spans_width(spans)
+            if word_w > max_width:
+                # 폭을 넘는 긴 단어: 현재 줄 마무리 후 글자 단위로 분할
+                if cur_line:
+                    wrapped_lines.append(cur_line)
+                    cur_line = []
+                    cur_w = 0
+                pending_space = []
+                pending_space_w = 0
+                for sub_t, sub_f, sub_fm, sub_c in spans:
+                    for ch in sub_t:
+                        cw = sub_fm.horizontalAdvance(ch)
+                        if cur_line and cur_w + cw > max_width:
+                            wrapped_lines.append(cur_line)
+                            cur_line = [(ch, sub_f, sub_fm, sub_c)]
+                            cur_w = cw
+                        else:
+                            if cur_line and cur_line[-1][1] == sub_f and cur_line[-1][3] == sub_c:
+                                prev_t, prev_f, prev_fm, prev_c = cur_line[-1]
+                                cur_line[-1] = (prev_t + ch, prev_f, prev_fm, prev_c)
+                            else:
+                                cur_line.append((ch, sub_f, sub_fm, sub_c))
+                            cur_w += cw
+                continue
+
+            if not cur_line:
+                cur_line = list(spans)
+                cur_w = word_w
+                pending_space = []
+                pending_space_w = 0
+            elif cur_w + pending_space_w + word_w <= max_width:
+                cur_line.extend(pending_space)
+                cur_line.extend(spans)
+                cur_w += pending_space_w + word_w
+                pending_space = []
+                pending_space_w = 0
+            else:
+                wrapped_lines.append(cur_line)
+                cur_line = list(spans)
+                cur_w = word_w
+                pending_space = []
+                pending_space_w = 0
+
+        wrapped_lines.append(cur_line)
+
+    # 각 줄의 메트릭 계산 (width, ascent, line_h)
+    result = []
+    for spans in wrapped_lines:
+        if not spans:
+            result.append(([], 0, base_fm.ascent(), base_fm.lineSpacing()))
+        else:
+            w = sum(fm.horizontalAdvance(t) for t, _, fm, _ in spans)
+            ascent = max(fm.ascent() for _, _, fm, _ in spans)
+            line_h = max(fm.lineSpacing() for _, _, fm, _ in spans)
+            result.append((spans, w, ascent, line_h))
+    return result
+
+
+def _draw_styled_text_overlay(painter: QPainter, rect, text: str, style: TextStyle, margin_ratio=0.06):
+    """인라인 스타일 태그([color=...], [size=...])가 포함된 텍스트를 그린다."""
+    runs = parse_styled_runs(text)
+    if not runs:
+        return
+    max_w = max(50, int(rect.width() * (1 - 2 * margin_ratio)))
+    area_top, area_h = text_area(rect, style)
+
+    base_pt = max(10.0, float(style.size))
+    scale = 1.0
+    lines = _wrap_styled_lines(runs, style, scale, max_w)
+    total_h = sum(lh for _, _, _, lh in lines)
+
+    while total_h > area_h and base_pt * scale > 10.0:
+        next_pt = max(10.0, base_pt * scale - 2.0)
+        new_scale = next_pt / base_pt
+        if new_scale >= scale - 1e-4:
+            break
+        scale = new_scale
+        lines = _wrap_styled_lines(runs, style, scale, max_w)
+        total_h = sum(lh for _, _, _, lh in lines)
+
+    valign = getattr(style, "valign", "center")
+    if valign == "top":
+        y = area_top
+    elif valign == "bottom":
+        y = area_top + area_h - total_h
+    else:
+        y = area_top + (area_h - total_h) / 2
+    y = int(max(rect.top(), y))
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    pen = None
+    if style.border_enabled and style.border_width > 0:
+        pen = QPen(style.border_color, style.border_width,
+                   Qt.PenStyle.SolidLine,
+                   Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+
+    for spans, line_w, ascent, line_h in lines:
+        if spans:
+            x = float(rect.left()) + max(0.0, (rect.width() - line_w) / 2.0)
+            baseline = float(y + ascent)
+            if pen is not None:
+                cx = x
+                for seg_text, seg_font, seg_fm, _seg_color in spans:
+                    if seg_text:
+                        path = QPainterPath()
+                        path.addText(QPointF(cx, baseline), seg_font, seg_text)
+                        painter.strokePath(path, pen)
+                        cx += seg_fm.horizontalAdvance(seg_text)
+            cx = x
+            for seg_text, seg_font, seg_fm, seg_color in spans:
+                if seg_text:
+                    path = QPainterPath()
+                    path.addText(QPointF(cx, baseline), seg_font, seg_text)
+                    painter.fillPath(path, QBrush(seg_color))
+                    cx += seg_fm.horizontalAdvance(seg_text)
+        y += line_h
+    painter.restore()
+
+
 def draw_text_overlay(painter: QPainter, rect, text: str, style: TextStyle, margin_ratio=0.06):
     """테두리(외곽선) 있는 텍스트를 가로 가운데에, 세로는 위/가운데/아래 중 고른 곳에 그린다.
 
     위/아래 여백(화면 높이의 %)을 뺀 영역 안에 놓으며, 전체 텍스트가 그 영역에
     들어오지 않으면 글자 크기를 자동으로 줄인다.
+    [color=...], [size=...] 인라인 서식 태그가 있으면 구간별 색상·크기로 렌더링한다.
     """
-    if not text or not text.strip():
+    if not text or not strip_style_tags(text).strip():
+        return
+    if has_style_tags(text):
+        _draw_styled_text_overlay(painter, rect, text, style, margin_ratio=margin_ratio)
         return
     font = style.make_font()
     fm = QFontMetrics(font)
@@ -364,6 +580,7 @@ class PresenterWindow(QWidget):
         self.content_sink = None
         self.content_path = ""
         self._content_active = False       # 화면을 본문 동영상이 차지하고 있는지
+        self._content_audio_only = False   # 영상 송출 없이 소리만 재생하는 모드인지
         self._content_image = None
         self._content_state = "stopped"
         self._content_subs = None          # subtitles.SubtitleTrack
@@ -549,7 +766,7 @@ class PresenterWindow(QWidget):
             self._video_image = first_frame
             self.video_frame_updated.emit(first_frame)
         self.player.setSource(QUrl.fromLocalFile(path))
-        if self._content_active:
+        if self._content_active and not self._content_audio_only:
             # 본문 동영상이 화면을 차지하고 있다 - 소리가 섞이지 않게 멈춰 두었다가
             # 본문 동영상을 내리면 이어서 재생한다
             self._bg_paused_for_content = True
@@ -603,6 +820,10 @@ class PresenterWindow(QWidget):
         return self._content_active
 
     @property
+    def content_audio_only(self) -> bool:
+        return self._content_audio_only
+
+    @property
     def content_state(self) -> str:
         return self._content_state
 
@@ -614,28 +835,43 @@ class PresenterWindow(QWidget):
             return int(self.content_player.duration())
         return int(self._content_duration)
 
-    def play_content_video(self, path: str, subtitles=None) -> bool:
-        """본문 동영상을 재생한다 (같은 파일이 멈춰 있었다면 이어서 재생)."""
+    def play_content_video(self, path: str, subtitles=None, audio_only: bool = False) -> bool:
+        """본문 동영상을 재생한다 (같은 파일이 멈춰 있었다면 이어서 재생).
+
+        audio_only=True 이면 듀얼 화면으로 영상·자막을 송출하지 않고 소리만 재생한다.
+        """
         if not path or not os.path.exists(path):
             return False
         self._ensure_content_player()
+        audio_only = bool(audio_only)
         same = (path == self.content_path and self._content_active)
         self.content_path = path
         self._content_subs = subtitles
+        self._content_audio_only = audio_only
 
-        # 배경 동영상은 가려지므로 잠시 멈춘다 (소리가 섞이지 않게) - 끝나면 이어서 재생
-        if (self._video_active and not self._bg_paused_for_content
-                and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState):
-            self.player.pause()
-            self._bg_paused_for_content = True
+        if audio_only:
+            # 소리만 재생: 현재 화면(배경/텍스트/슬라이드)을 건드리지 않는다
+            self._content_image = None
+            self._set_subtitle_text("")
+            if self._bg_paused_for_content:
+                self._bg_paused_for_content = False
+                if self._video_active:
+                    self.player.play()
+        else:
+            # 배경 동영상은 가려지므로 잠시 멈춘다 (소리가 섞이지 않게) - 끝나면 이어서 재생
+            if (self._video_active and not self._bg_paused_for_content
+                    and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState):
+                self.player.pause()
+                self._bg_paused_for_content = True
 
         self._content_active = True
         if not same:
             self._set_subtitle_text("")
-            first = extract_video_first_frame(path)
-            self._content_image = first if (first is not None and not first.isNull()) else None
-            if self._content_image is not None:
-                self.content_frame_updated.emit(self._content_image)
+            if not audio_only:
+                first = extract_video_first_frame(path)
+                self._content_image = first if (first is not None and not first.isNull()) else None
+                if self._content_image is not None:
+                    self.content_frame_updated.emit(self._content_image)
             url = QUrl.fromLocalFile(path)
             if self.content_player.source() != url:
                 self._content_duration = 0
@@ -647,10 +883,35 @@ class PresenterWindow(QWidget):
                 self.content_player.setPosition(0)
         elif self._content_state == "ended":
             self.content_player.setPosition(0)
-        self.text_overlay.raise_()
+        if not audio_only:
+            self.text_overlay.raise_()
         self.content_player.play()
         self.update()
         return True
+
+    def set_content_audio_only(self, audio_only: bool):
+        """재생 중인 본문 동영상의 영상 송출 여부를 전환한다 (소리는 끊김 없이 유지)."""
+        audio_only = bool(audio_only)
+        if audio_only == self._content_audio_only:
+            return
+        self._content_audio_only = audio_only
+        if not self._content_active:
+            return
+        if audio_only:
+            self._content_image = None
+            self._set_subtitle_text("")
+            if self._bg_paused_for_content:
+                self._bg_paused_for_content = False
+                if self._video_active:
+                    self.player.play()
+        else:
+            if (self._video_active and not self._bg_paused_for_content
+                    and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState):
+                self.player.pause()
+                self._bg_paused_for_content = True
+            self._refresh_subtitle(self.content_position())
+            self.text_overlay.raise_()
+        self.update()
 
     def pause_content_video(self):
         if self.content_player is not None and self._content_active:
@@ -671,6 +932,7 @@ class PresenterWindow(QWidget):
         """본문 동영상을 내리고, 멈춰 두었던 배경 동영상을 이어서 재생한다."""
         was_active = self._content_active
         self._content_active = False
+        self._content_audio_only = False
         if self.content_player is not None:
             self.content_player.stop()
         self._content_image = None
@@ -717,10 +979,14 @@ class PresenterWindow(QWidget):
 
     def _refresh_subtitle(self, position_ms: int):
         track = self._content_subs
-        self._set_subtitle_text(track.text_at(position_ms) if (track and self._content_active) else "")
+        self._set_subtitle_text(
+            track.text_at(position_ms)
+            if (track and self._content_active and not self._content_audio_only)
+            else ""
+        )
 
     def _on_content_frame(self, frame):
-        if not self._content_active:
+        if not self._content_active or self._content_audio_only:
             return
         img = frame.toImage()
         if img.isNull():
@@ -734,7 +1000,7 @@ class PresenterWindow(QWidget):
 
     def _show_content_frame(self, img, path):
         # 늦춰 보여 주는 사이에 동영상을 내렸거나 다른 동영상으로 바꿨으면 버린다
-        if not self._content_active or path != self.content_path:
+        if not self._content_active or self._content_audio_only or path != self.content_path:
             return
         self._content_image = img
         self.content_frame_updated.emit(img)
@@ -798,7 +1064,7 @@ class PresenterWindow(QWidget):
     def has_text(self) -> bool:
         """지금 화면에 텍스트가 떠 있는지 (ESC 단계 판단용)"""
         try:
-            return bool((self.text_overlay.text() or "").strip())
+            return bool(strip_style_tags(self.text_overlay.text() or "").strip())
         except RuntimeError:
             return False
 
@@ -816,7 +1082,7 @@ class PresenterWindow(QWidget):
 
         # 본문 동영상이 화면을 다 덮을 때는 가려질 배경을 그리지 않는다
         # (큰 배경 사진을 프레임마다 다시 그리면 동영상이 끊길 수 있다)
-        if self._content_active:
+        if self._content_active and not self._content_audio_only:
             painter.fillRect(self.rect(), QColor(0, 0, 0))
             image = self._content_image
             if image is not None and not image.isNull():
