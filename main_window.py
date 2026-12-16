@@ -1668,15 +1668,23 @@ def _apply_editor_inline_color(editor: QTextEdit, hex_color: str):
 
 def _apply_editor_inline_size(editor: QTextEdit, pt: int, presenter_base_pt: float = 48.0,
                               refocus_editor: bool = True):
-    """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 크기를 실제로 변경한다."""
+    """선택한 글자(선택이 없으면 앞으로 입력할 글자)의 크기를 전체 글자 크기에 대한 비율(%)로 저장·표시한다.
+
+    비율(%)로 저장하므로 나중에 우측 전체 글자 크기를 키우거나 줄여도
+    개별 조정한 글자 역시 같은 비율로 함께 커지거나 작아진다.
+    """
     size_val = max(8, min(400, int(pt)))
+    pr_base = max(10.0, float(presenter_base_pt or 48.0))
+    pct = max(20, min(500, int(round((size_val / pr_base) * 100.0))))
+    size_str = f"{pct}%"
+
     ed_pt = editor.font().pointSize()
     ed_base = float(ed_pt if ed_pt > 0 else 16)
-    visual_pt = _inline_size_to_editor_pt(str(size_val), ed_base, presenter_base_pt)
+    visual_pt = _inline_size_to_editor_pt(size_str, ed_base, pr_base)
 
     fmt = QTextCharFormat()
     fmt.setFontPointSize(visual_pt)
-    fmt.setProperty(PROP_INLINE_SIZE, str(size_val))
+    fmt.setProperty(PROP_INLINE_SIZE, size_str)
     cursor = editor.textCursor()
     if cursor.hasSelection():
         cursor.beginEditBlock()
@@ -1748,7 +1756,7 @@ def _apply_editor_inline_bwidth(editor: QTextEdit, width_px: int, clear_color_if
 
 
 def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center"):
-    """선택 영역(선택이 없으면 전체)의 부분 색상·크기·테두리·줄 정렬을 기본 서식으로 되돌린다 (Ctrl+Z 지원)."""
+    """선택 영역(블록을 씌운 부분)이 있으면 그 부분만, 선택이 없으면 슬라이드 전체의 서식을 초기화한다 (Ctrl+Z 지원)."""
     ed_pt = editor.font().pointSize()
     ed_base = float(ed_pt if ed_pt > 0 else 16)
     fmt = QTextCharFormat()
@@ -1766,9 +1774,22 @@ def _clear_editor_inline_tags(editor: QTextEdit, default_halign: str = "center")
 
     cursor = editor.textCursor()
     if cursor.hasSelection():
+        sel_start = cursor.selectionStart()
+        sel_end = cursor.selectionEnd()
+        doc = editor.document()
+        start_block = doc.findBlock(sel_start)
+        end_block = doc.findBlock(sel_end)
+        # 줄 전체(또는 여러 줄)를 선택한 경우에만 줄 정렬도 함께 초기화하고,
+        # 한 줄의 일부 단어만 블록 씌운 경우에는 그 블록의 글자 서식(색·크기·테두리)만 초기화한다
+        full_line_selected = (
+            start_block != end_block
+            or (sel_start <= start_block.position()
+                and sel_end >= start_block.position() + len(start_block.text()))
+        )
         cursor.beginEditBlock()
         cursor.mergeCharFormat(fmt)
-        cursor.mergeBlockFormat(bfmt)
+        if full_line_selected:
+            cursor.mergeBlockFormat(bfmt)
         cursor.endEditBlock()
         editor.setTextCursor(cursor)
     else:
@@ -1906,6 +1927,7 @@ class InlineStyleToolbar(QWidget):
 
         row.addSpacing(6)
         self.btn_clear = QPushButton(t["inline_clear_btn"])
+        self.btn_clear.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_clear.setToolTip(t["inline_clear_tip"])
         self.btn_clear.setStyleSheet(btn_style)
         self.btn_clear.clicked.connect(
@@ -2018,9 +2040,13 @@ class InlineStyleToolbar(QWidget):
         cur = self._editor.textCursor()
         fmt = cur.charFormat()
         sz_str = str(fmt.property(PROP_INLINE_SIZE) or "").strip()
-        if sz_str and not sz_str.endswith("%"):
+        if sz_str:
             try:
-                sz_val = int(round(float(sz_str)))
+                if sz_str.endswith("%"):
+                    ratio = float(sz_str[:-1]) / 100.0
+                    sz_val = int(round(self._presenter_base_pt() * ratio))
+                else:
+                    sz_val = int(round(float(sz_str)))
                 self.spin_size.blockSignals(True)
                 self.spin_size.setValue(max(8, min(400, sz_val)))
                 self.spin_size.blockSignals(False)

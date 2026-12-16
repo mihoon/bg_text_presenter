@@ -112,11 +112,11 @@ def main():
           export_styled_text_from_editor(ed) == "하나님은 [color=#FFD700]사랑[/color]이시라",
           repr(export_styled_text_from_editor(ed)))
 
-    # 크기 스핀박스 값을 바꾸면 별도 적용 버튼 없이 즉시 반영
-    bar.spin_size.setValue(80)
+    # 크기 스핀박스 값을 바꾸면 전체 기본 크기(48) 대비 비율(%)로 즉시 반영
+    bar.spin_size.setValue(96)  # 96 / 48 = 200%
     exported = export_styled_text_from_editor(ed)
-    check("크기 숫자 변경 시 별도 버튼 없이 80pt 즉시 반영",
-          exported == "하나님은 [color=#FFD700][size=80]사랑[/size][/color]이시라",
+    check("크기 숫자 변경 시 전체 대비 비율(200%)로 즉시 반영",
+          exported == "하나님은 [color=#FFD700][size=200%]사랑[/size][/color]이시라",
           repr(exported))
 
     # 실제 편집창 글자 서식(색상 & 크기)이 시각적으로 바뀌었는지 확인
@@ -138,7 +138,45 @@ def main():
     check("불러오기 → 내보내기 왕복 일치", export_styled_text_from_editor(ed2) == exported,
           repr(export_styled_text_from_editor(ed2)))
 
-    # 서식 지우기
+    # 서식 지우기 (블록 선택 시 해당 블록만, 선택 없으면 전체 초기화)
+    ed_part = QTextEdit()
+    load_styled_text_into_editor(
+        ed_part,
+        "[align=left][color=#FFD700][size=150%]하나님[/size][/color]은 [color=#FF5252]사랑[/color]이시라",
+        default_halign="center",
+    )
+    bar_part = InlineStyleToolbar(ed_part, lang="ko", default_size=72, base_size_getter=lambda: 48)
+    # "사랑"만 블록 선택 후 서식 지우기 클릭 → "사랑"만 초기화, "하나님" 서식과 줄 정렬은 유지
+    cp_sel = ed_part.textCursor()
+    cp_sel.setPosition(5)
+    cp_sel.setPosition(7, cp_sel.MoveMode.KeepAnchor)  # "사랑"
+    ed_part.setTextCursor(cp_sel)
+    bar_part.btn_clear.click()
+    check("블록 선택한 부분만 서식 초기화 (나머지 글자 서식 및 줄 정렬 유지)",
+          export_styled_text_from_editor(ed_part) == "[align=left][color=#FFD700][size=150%]하나님[/size][/color]은 사랑이시라",
+          repr(export_styled_text_from_editor(ed_part)))
+    # 선택 해제 후 서식 지우기 클릭 → 슬라이드 전체 초기화
+    cp_sel.clearSelection()
+    ed_part.setTextCursor(cp_sel)
+    bar_part.btn_clear.click()
+    check("선택 없이 서식 지우기 클릭 시 슬라이드 전체 초기화",
+          export_styled_text_from_editor(ed_part) == "하나님은 사랑이시라",
+          repr(export_styled_text_from_editor(ed_part)))
+
+    # 비율 크기([size=150%])가 전역 글자 크기 변경에 비례해 커지는지 확인
+    h_base36 = ink_height("[size=150%]가나다[/size]")  # base 36 -> 54pt
+    im72 = QImage(800, 300, QImage.Format.Format_ARGB32)
+    im72.fill(QColor(0, 0, 0))
+    pt72 = QPainter(im72)
+    draw_text_overlay(pt72, QRect(0, 0, 800, 300), "[size=150%]가나다[/size]",
+                      TextStyle(size=72, color=QColor("#FFFFFF"), border_enabled=False))
+    pt72.end()
+    ys72 = [y for y in range(im72.height())
+            if any(im72.pixelColor(x, y).red() > 100 for x in range(0, im72.width(), 4))]
+    h_base72 = (max(ys72) - min(ys72)) if ys72 else 0
+    check("전역 글자 크기를 키우면 비율 크기 글자도 함께 비례 확대됨",
+          h_base72 > h_base36 * 1.4, f"{h_base36} vs {h_base72}")
+
     _clear_editor_inline_tags(ed)
     check("서식 지우기 후 순수 텍스트로 복원",
           export_styled_text_from_editor(ed) == "하나님은 사랑이시라",
