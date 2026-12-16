@@ -251,12 +251,12 @@ TRANSLATIONS = {
         "bible_group": "📖 성경 송출",
         "bible_all_chapter": "장 전체",
         "bible_all_chapter_tip": "현재 장의 모든 절을 선택합니다",
-        "bible_send_btn": "📤 송출",
-        "bible_send_tip": "선택한 절들을 한 절씩 송출 슬라이드로 불러오고 첫 절을 바로 송출합니다 (Ctrl/Shift 다중 선택)",
-        "bible_verse_tip": "Ctrl·Shift 클릭으로 여러 절 선택 후 [송출], 더블클릭으로 즉시 송출",
+        "bible_send_btn": "➕ 추가",
+        "bible_send_tip": "선택한 절들을 왼쪽 목록에 추가하고 한 절씩 슬라이드로 불러옵니다 (Ctrl/Shift 다중 선택)",
+        "bible_verse_tip": "Ctrl·Shift 클릭으로 여러 절 선택 후 [➕ 추가], 더블클릭으로 즉시 송출",
         "bible_no_files": "(성경 XML 없음)",
         "bible_chapter_fmt": "{0}장",
-        "bible_status_loaded": "📖 {0} {1} {2}장 ({3}절) 송출 준비",
+        "bible_status_loaded": "📖 '{0}'을(를) 왼쪽 목록에 추가했습니다 ({1}절)",
         "edit_mode_toggle": "✏️ 편집 모드 켜기",
         "edit_mode_off": "✏️ 편집 모드 끄기",
         "rad_edit_current_short": "현재 문단",
@@ -641,12 +641,12 @@ TRANSLATIONS = {
         "bible_group": "📖 Bible",
         "bible_all_chapter": "All",
         "bible_all_chapter_tip": "Select all verses in the current chapter",
-        "bible_send_btn": "📤 Show",
-        "bible_send_tip": "Load selected verses (1 verse per slide) and show the first verse (Ctrl/Shift multi-select)",
-        "bible_verse_tip": "Ctrl/Shift-click to select multiple verses, then Show (double-click to show immediately)",
+        "bible_send_btn": "➕ Add",
+        "bible_send_tip": "Add selected verses to the left library list (1 verse per slide, Ctrl/Shift multi-select)",
+        "bible_verse_tip": "Ctrl/Shift-click to select multiple verses, then Add (double-click to show immediately)",
         "bible_no_files": "(No Bible XML)",
         "bible_chapter_fmt": "Ch. {0}",
-        "bible_status_loaded": "📖 {0} {1} {2} ({3} verses)",
+        "bible_status_loaded": "📖 Added '{0}' to library ({1} verses)",
         "edit_mode_toggle": "✏️ Edit Mode",
         "edit_mode_off": "✏️ Exit Edit Mode",
         "rad_edit_current_short": "Current Para",
@@ -4655,59 +4655,88 @@ class MainWindow(QMainWindow):
         self.list_bible_verses.selectAll()
         self.list_bible_verses.setFocus()
 
-    def _bible_load_and_broadcast(self, verse_items: list, start_index: int = 0):
-        """선택된 절들을 한 절씩 슬라이드 카드로 채우고 start_index 절을 즉시 송출한다."""
+    @staticmethod
+    def _format_verse_range_label(verse_nums: list, total_in_chapter: int) -> str:
+        """선택한 절 번호 목록을 파일명용 간결한 범위 문자열로 만든다 (예: '1-5절', '1,3,5절', '전체')."""
+        if not verse_nums:
+            return ""
+        nums = sorted(set(int(v) for v in verse_nums))
+        if total_in_chapter > 0 and len(nums) >= total_in_chapter:
+            return "전체"
+        if len(nums) == 1:
+            return f"{nums[0]}절"
+        # 연속 구간으로 묶기
+        ranges = []
+        start = prev = nums[0]
+        for n in nums[1:]:
+            if n == prev + 1:
+                prev = n
+            else:
+                ranges.append(f"{start}-{prev}" if start != prev else str(start))
+                start = prev = n
+        ranges.append(f"{start}-{prev}" if start != prev else str(start))
+        if len(ranges) <= 3:
+            return ",".join(ranges) + "절"
+        return ",".join(ranges[:2]) + f" 외 {len(nums)}절"
+
+    def _save_bible_passage_file(self, bible, bnum: int, cnum: int, ordered_items: list) -> tuple:
+        """선택된 절들을 settings_dir/bible_passages 아래 .txt 파일로 저장하고 (제목, 경로) 반환."""
+        folder = os.path.join(self._settings_dir, "bible_passages")
+        os.makedirs(folder, exist_ok=True)
+        slides = []
+        vnums = []
+        for it in ordered_items:
+            data = it.data(Qt.ItemDataRole.UserRole)
+            if data:
+                vnum, vtxt = data
+                vnums.append(int(vnum))
+                slides.append(bible.format_verse_slide(bnum, cnum, vnum, vtxt))
+        if not slides:
+            return "", ""
+        bname = bible_engine.book_name_for(bnum, bible.lang)
+        range_label = self._format_verse_range_label(vnums, self.list_bible_verses.count())
+        title = f"📖 {bible.display_name} {bname} {cnum}장 {range_label}".strip()
+        # Windows 파일명 금지 문자 제거
+        safe_name = "".join("_" if ch in '<>:"/\\|?*' else ch for ch in title)
+        path = os.path.join(folder, f"{safe_name}.txt")
+        content = join_paragraphs(slides)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return title, path
+
+    def _bible_load_and_broadcast(self, verse_items: list, start_index: int = 0, broadcast: bool = False):
+        """선택된 절들을 .txt 파일로 저장해 왼쪽 라이브러리에 추가하고 문단 목록에 불러온다."""
         bible = self._current_bible()
         bnum = self.combo_bible_book.currentData()
         cnum = self.combo_bible_chapter.currentData()
         if bible is None or not bnum or not cnum or not verse_items:
             return
-        # 절 번호 순으로 정렬해 한 절씩 슬라이드 생성
         ordered = sorted(
             verse_items,
             key=lambda it: (it.data(Qt.ItemDataRole.UserRole) or (0, ""))[0],
         )
-        slides = []
-        for it in ordered:
-            data = it.data(Qt.ItemDataRole.UserRole)
-            if data:
-                vnum, vtxt = data
-                slides.append(bible.format_verse_slide(bnum, cnum, vnum, vtxt))
-        if not slides:
+        title, path = self._save_bible_passage_file(bible, bnum, cnum, ordered)
+        if not path:
             return
-        self.current_source_type = "text"
-        self.text_file_path = ""
-        self.media_slides = []
-        self.media_notes = []
-        self.media_slide_index = -1
-        self.paragraphs = slides
-        self.paragraph_index = -1
-        self._clear_paragraphs_unsaved()
-        bname = bible_engine.book_name_for(bnum, bible.lang)
-        try:
-            self.lbl_txt_file.setText(f"📖 {bible.display_name} · {bname} {cnum}")
-        except RuntimeError:
-            pass
+        self._register_text_file(path)
+        self._load_text_file(path, select_index=start_index, broadcast=broadcast)
         if hasattr(self, "para_tab"):
             self.para_tab.setCurrentIndex(0)
-        self._rebuild_paragraph_list()
-        idx = max(0, min(start_index, len(slides) - 1))
-        self._broadcast_paragraph(idx)
         self.statusBar().showMessage(
-            self.t("bible_status_loaded", bible.display_name, bname, cnum, len(slides)), 3500
+            self.t("bible_status_loaded", title, len(ordered)), 3500
         )
 
     def _bible_send_selected(self):
-        """Ctrl/Shift로 선택한 절(선택이 없으면 현재 장 전체)을 한 절씩 송출 목록으로 불러온다."""
+        """Ctrl/Shift로 선택한 절(선택이 없으면 현재 장 전체)을 왼쪽 목록에 추가하고 슬라이드로 불러온다."""
         selected = self.list_bible_verses.selectedItems()
         if not selected:
             selected = [self.list_bible_verses.item(i) for i in range(self.list_bible_verses.count())]
         if not selected:
             return
-        self._bible_load_and_broadcast(selected, start_index=0)
+        self._bible_load_and_broadcast(selected, start_index=0, broadcast=False)
 
     def _on_bible_verse_double_clicked(self, item: QListWidgetItem):
-        """절을 더블클릭하면 그 절을 바로 송출한다 (여러 절이 선택돼 있으면 그 절들 중 클릭한 절부터)."""
+        """절을 더블클릭하면 왼쪽 목록에 추가하고 해당 절을 바로 송출한다."""
         selected = self.list_bible_verses.selectedItems()
         if item in selected and len(selected) > 1:
             ordered = sorted(
@@ -4715,9 +4744,9 @@ class MainWindow(QMainWindow):
                 key=lambda it: (it.data(Qt.ItemDataRole.UserRole) or (0, ""))[0],
             )
             start_idx = ordered.index(item)
-            self._bible_load_and_broadcast(ordered, start_index=start_idx)
+            self._bible_load_and_broadcast(ordered, start_index=start_idx, broadcast=True)
         else:
-            self._bible_load_and_broadcast([item], start_index=0)
+            self._bible_load_and_broadcast([item], start_index=0, broadcast=True)
 
     # ------------------------------------------------------------------
     # 애니메이션 모드 (실제 파워포인트 슬라이드쇼)

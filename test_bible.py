@@ -55,43 +55,48 @@ def main():
     check("성경 66권 콤보박스 로드됨", w.combo_bible_book.count() == 66)
     check("창세기 1장 31절 목록 로드됨", w.list_bible_verses.count() == 31)
 
-    # Ctrl/Shift 다중 선택 시뮬레이션: 1절, 3절, 5절 선택 후 송출
+    # Ctrl/Shift 다중 선택 시뮬레이션: 1절, 3절, 5절 선택 후 왼쪽 목록 추가
     w.list_bible_verses.clearSelection()
     for row in (0, 2, 4):
         w.list_bible_verses.item(row).setSelected(True)
     w._bible_send_selected()
+    reg1 = w._get_registered_text_files()
     check("선택한 3개 절이 한 절씩 3개 슬라이드로 생성됨", len(w.paragraphs) == 3, str(len(w.paragraphs)))
-    check("첫 번째 선택 절(창세기 1:1)이 즉시 송출됨",
-          "창세기 1:1" in w.presenter.text_overlay.text() and "태초에" in w.presenter.text_overlay.text(),
-          repr(w.presenter.text_overlay.text()))
+    check("왼쪽 라이브러리에 첫 번째 성경 항목이 등록됨",
+          len(reg1) == 1 and "창세기 1장 1,3,5절" in os.path.basename(reg1[0]), str(reg1))
     check("두 번째 슬라이드는 창세기 1:3", "창세기 1:3" in w.paragraphs[1], repr(w.paragraphs[1]))
     check("세 번째 슬라이드는 창세기 1:5", "창세기 1:5" in w.paragraphs[2], repr(w.paragraphs[2]))
 
-    # 장 전체 선택 테스트
+    # 장 전체 선택 후 추가 → 기존 첫 번째 성경이 지워지지 않고 왼쪽 목록에 함께 유지되는지 확인
     w._bible_select_all_verses()
     check("장 전체 선택 → 31절 모두 선택됨", len(w.list_bible_verses.selectedItems()) == 31)
     w._bible_send_selected()
-    check("장 전체 송출 → 31개 슬라이드 생성", len(w.paragraphs) == 31)
+    reg2 = w._get_registered_text_files()
+    check("장 전체 추가 → 31개 슬라이드 생성", len(w.paragraphs) == 31)
+    check("두 번째 성경 추가 시 기존 성경이 유지되어 왼쪽 목록에 2개 등록됨",
+          len(reg2) == 2 and any("전체" in os.path.basename(p) for p in reg2), str(reg2))
 
-    # 역본 전환 (NIV -> Genesis)
+    # 역본 전환 (NIV -> Genesis) + 더블클릭 즉시 송출
     niv_idx = w.combo_bible_version.findData("NIV")
     w.combo_bible_version.setCurrentIndex(niv_idx)
     check("NIV 전환 시 책 이름이 영어로 변경됨", w.combo_bible_book.currentText() == "Genesis",
           w.combo_bible_book.currentText())
     w.list_bible_verses.clearSelection()
-    w.list_bible_verses.item(0).setSelected(True)
-    w._bible_send_selected()
-    check("NIV Genesis 1:1 송출", "Genesis 1:1" in w.presenter.text_overlay.text(),
+    w._on_bible_verse_double_clicked(w.list_bible_verses.item(0))
+    check("NIV Genesis 1:1 더블클릭 즉시 송출", "Genesis 1:1" in w.presenter.text_overlay.text(),
           repr(w.presenter.text_overlay.text()))
+    check("NIV 추가 후 왼쪽 목록에 3개 성경이 모두 유지됨",
+          len(w._get_registered_text_files()) == 3, str(w._get_registered_text_files()))
 
-    # 역본 전환 (RCPV -> Cebuano)
+    # 역본 전환 (RCPV -> Cebuano) + 더블클릭 즉시 송출
     rcpv_idx = w.combo_bible_version.findData("RCPV")
     w.combo_bible_version.setCurrentIndex(rcpv_idx)
     w.list_bible_verses.clearSelection()
-    w.list_bible_verses.item(0).setSelected(True)
-    w._bible_send_selected()
-    check("RCPV Genesis 1:1 송출", "Sa pagsugod" in w.presenter.text_overlay.text(),
+    w._on_bible_verse_double_clicked(w.list_bible_verses.item(0))
+    check("RCPV Genesis 1:1 더블클릭 즉시 송출", "Sa pagsugod" in w.presenter.text_overlay.text(),
           repr(w.presenter.text_overlay.text()))
+    check("RCPV 추가 후 왼쪽 목록에 4개 성경이 모두 유지됨",
+          len(w._get_registered_text_files()) == 4, str(w._get_registered_text_files()))
 
     w.close()
     print()
